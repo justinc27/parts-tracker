@@ -57,7 +57,14 @@ main { max-width: 640px; margin: 0 auto; padding-block: 12px; padding-left: var(
 input, select, textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg);
   border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 4px; }
 label { display: block; font-size: .9rem; color: var(--muted); margin-bottom: 12px; }
-.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+/* Date boxes: drop Safari's own styling so they match the other boxes (same height, left-aligned,
+   never wider than their column, and no collapsing when empty). */
+input[type="date"] { -webkit-appearance: none; appearance: none; display: block; min-width: 0;
+  height: calc(1.4em + 22px); text-align: left; }
+input[type="date"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
+input[type="date"]::-webkit-datetime-edit { padding: 0; }
+input[type="date"]::-webkit-calendar-picker-indicator { margin: 0 0 0 4px; padding: 0; }
 
 button, .file-btn { font: inherit; border-radius: 10px; padding: 11px 16px; border: 1px solid transparent; cursor: pointer;
   text-align: center; display: inline-block; }

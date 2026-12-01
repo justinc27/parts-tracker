@@ -1,5 +1,5 @@
 // Offline support: cache the app shell, network-first so updates show up.
-const CACHE = "parts-tracker-v4";
+const CACHE = "parts-tracker-v5";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {
