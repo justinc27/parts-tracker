@@ -1,6 +1,13 @@
-// Parts Tracker — receipt scanning + spend tracking. All data stays on this device (IndexedDB).
+// Parts Tracker — receipt scanning + spend tracking.
+// Runs two ways from the same code:
+//  - Installed web app (GitHub Pages): receipts in IndexedDB on this device.
+//  - claude.ai artifact (built by build-artifact.mjs): receipts in the artifact's private per-person
+//    store (synced across the owner's devices), photos as artifact assets, scanning through Claude.
+const IN_ARTIFACT = typeof window.claude?.use === "function";
+const cap = { sample: null, assets: null, downloads: null }; // artifact capabilities that resolved
+let cloud = null; // { col, cache } when receipts live in the artifact store
 
-// ---------- Storage (IndexedDB) ----------
+// ---------- Local storage (IndexedDB) ----------
 const DB_NAME = "parts-tracker";
 const STORE = "receipts";
 let dbPromise;
@@ -22,9 +29,57 @@ async function tx(mode, fn) {
     t.onerror = () => reject(t.error);
   });
 }
-const getAll = () => tx("readonly", (s) => s.getAll());
-const putReceipt = (r) => tx("readwrite", (s) => s.put(r));
-const deleteReceipt = (id) => tx("readwrite", (s) => s.delete(id));
+const idbAll = () => tx("readonly", (s) => s.getAll());
+const idbPut = (r) => tx("readwrite", (s) => s.put(r));
+const idbDelete = (id) => tx("readwrite", (s) => s.delete(id));
+
+// ---------- Artifact store ----------
+// Each person's receipts are private documents under data/users/<their id>/r_<receipt id>.
+function setStoreNote(msg) {
+  const el = document.getElementById("storeNote");
+  if (!el) return;
+  el.hidden = !msg;
+  el.textContent = msg || "";
+}
+async function initArtifact() {
+  const names = ["db", "user", "sample", "assets", "downloads"];
+  const [db, user, sample, assets, downloads] = await Promise.all(names.map((n) => window.claude.use(n).catch(() => null)));
+  Object.assign(cap, { sample, assets, downloads });
+  const uid = db && user ? await user.id() : null;
+  if (!db || !uid) { setStoreNote("Sign in to Claude to keep receipts in your account. For now they're saved in this browser only."); return; }
+  const col = db.collection("data/users/" + uid);
+  cloud = { col, cache: [] };
+  await new Promise((resolve) => {
+    let first = true;
+    const done = () => { if (first) { first = false; resolve(); } else refresh(); };
+    const timer = setTimeout(() => { setStoreNote("Can't reach your saved receipts yet. New receipts will still be saved."); done(); }, 10000);
+    col.onSnapshot((snap) => {
+      cloud.cache = snap.docs.filter((d) => d.id.startsWith("r_")).map((d) => structuredClone(d.data()));
+      if (!snap.metadata.fromCache) { clearTimeout(timer); setStoreNote(""); }
+      done();
+    }, (e) => {
+      clearTimeout(timer);
+      setStoreNote(`Your saved receipts couldn't be loaded (${e.code}). Reopen the page to try again.`);
+      done();
+    });
+  });
+}
+const plain = (r) => JSON.parse(JSON.stringify(r)); // db documents must be plain JSON
+
+// Storage used by the rest of the app, whichever place receipts live.
+async function getAll() { return cloud ? cloud.cache : idbAll(); }
+async function putReceipt(r) {
+  if (!cloud) return idbPut(r);
+  const body = plain(r);
+  const i = cloud.cache.findIndex((x) => x.id === r.id);
+  if (i >= 0) cloud.cache[i] = body; else cloud.cache.push(body);
+  await cloud.col.doc("r_" + r.id).set(body);
+}
+async function deleteReceipt(id) {
+  if (!cloud) return idbDelete(id);
+  cloud.cache = cloud.cache.filter((x) => x.id !== id);
+  await cloud.col.doc("r_" + id).delete();
+}
 
 // ---------- Helpers ----------
 const $ = (id) => document.getElementById(id);
@@ -47,7 +102,35 @@ const daysAgo = (iso) => Math.floor((Date.now() - new Date(iso + "T00:00:00")) /
 
 let receipts = [];
 let editing = null; // receipt being edited (or null for new)
-let pendingImage = null; // data URL of current photo
+let pendingPhoto = null; // a new photo taken in the editor: { display, thumb, blob }
+
+// Receipt photo: an artifact asset id, or a data URL kept with the receipt.
+const imgSrc = (r) => (r?.imageId ? "/_blob/" + r.imageId : r?.image || "");
+
+// ---------- In-page dialogs (artifacts can't show alert/confirm pop-ups) ----------
+function confirmBox(message, okLabel = "OK", danger = false) {
+  return new Promise((resolve) => {
+    const box = $("dialog"), ok = $("dialogOk"), cancel = $("dialogCancel");
+    $("dialogMsg").textContent = message;
+    ok.textContent = okLabel;
+    ok.className = danger ? "danger-solid" : "primary";
+    cancel.hidden = false;
+    box.hidden = false;
+    ok.focus();
+    const close = (v) => { box.hidden = true; ok.onclick = cancel.onclick = box.onclick = null; resolve(v); };
+    ok.onclick = () => close(true);
+    cancel.onclick = () => close(false);
+    box.onclick = (e) => { if (e.target === box) close(false); };
+  });
+}
+let toastTimer;
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 4000);
+}
 
 // ---------- Navigation ----------
 function show(view) {
@@ -125,7 +208,7 @@ function renderCores() {
     el.addEventListener("click", () => openEditor(receipts.find((r) => r.id === el.dataset.open))));
   $("coresList").querySelectorAll("[data-core]").forEach((el) => el.addEventListener("click", async () => {
     const r = receipts.find((x) => x.id === el.dataset.core);
-    if (!confirm(`Mark the ${money(r.coreCharge)} core from ${r.store} as returned today?`)) return;
+    if (!(await confirmBox(`Mark the ${money(r.coreCharge)} core from ${r.store} as returned today?`, "Mark returned"))) return;
     await addReturn(r, { type: "core", amount: r.coreCharge, date: todayISO(), note: "Core returned" });
   }));
 }
@@ -151,7 +234,7 @@ function renderList() {
     ].join("");
     return `
     <div class="item" data-id="${r.id}">
-      ${r.image ? `<img src="${r.image}" alt="">` : `<div class="noimg">🧾</div>`}
+      ${imgSrc(r) ? `<img src="${esc(imgSrc(r))}" alt="" loading="lazy">` : `<div class="noimg">🧾</div>`}
       <div class="meta">
         <div class="store">${esc(r.store)}${badges}</div>
         <div class="sub">${esc(fmtDate(r.date))}${r.parts ? " · " + esc(r.parts) : ""}${r.vehicle ? " · " + esc(r.vehicle) : ""}</div>
@@ -172,11 +255,6 @@ function fillDatalists() {
 
 async function refresh() {
   receipts = await getAll();
-  // Fix store names saved before auto-correct existed (e.g. "Autozone" → "AutoZone").
-  for (const r of receipts) {
-    const fixed = canonicalStore(r.store);
-    if (fixed !== r.store) { r.store = fixed; await putReceipt(r); }
-  }
   renderDashboard();
   renderList();
   fillDatalists();
@@ -185,7 +263,7 @@ async function refresh() {
 // ---------- Editor ----------
 function openEditor(r) {
   editing = r;
-  pendingImage = r?.image ?? null;
+  pendingPhoto = null;
   $("editTitle").textContent = r ? "Edit receipt" : "Add receipt";
   $("fStore").value = r?.store ?? "";
   $("fTotal").value = r ? r.total.toFixed(2) : "";
@@ -196,8 +274,8 @@ function openEditor(r) {
   $("fVehicle").value = r?.vehicle ?? "";
   $("fNotes").value = r?.notes ?? "";
   $("deleteBtn").hidden = !r;
-  $("preview").hidden = !pendingImage;
-  if (pendingImage) $("preview").src = pendingImage;
+  $("preview").hidden = !imgSrc(r);
+  if (imgSrc(r)) $("preview").src = imgSrc(r);
   setStatus(null);
   renderReturns();
   show("edit");
@@ -230,7 +308,7 @@ function renderReturns() {
       <button type="button" class="secondary" data-undo="${x.id}">Undo</button>
     </div>`).join("") : "";
   $("returnHistory").querySelectorAll("[data-undo]").forEach((el) => el.addEventListener("click", async () => {
-    if (!confirm("Remove this refund? The amount will count toward your spending again.")) return;
+    if (!(await confirmBox("Remove this refund? The amount will count toward your spending again.", "Remove refund", true))) return;
     r.returns = returnsOf(r).filter((x) => x.id !== el.dataset.undo);
     await putReceipt(r);
     await refresh();
@@ -254,8 +332,8 @@ $("returnBtn").addEventListener("click", async () => {
   const amount = round2(parseFloat($("rAmount").value) || 0);
   const withCore = coreOutstanding(r) && $("rCore").checked;
   const max = net(r) - (withCore ? r.coreCharge : 0);
-  if (amount <= 0 && !withCore) return alert("Enter the refund amount.");
-  if (amount > max + 0.001) return alert(`That's more than what's left on this receipt (${money(max)}).`);
+  if (amount <= 0 && !withCore) return toast("Enter the refund amount.");
+  if (amount > max + 0.001) return toast(`That's more than what's left on this receipt (${money(max)}).`);
   const date = $("rDate").value || todayISO();
   r.returns = [...returnsOf(r)];
   if (amount > 0) r.returns.push({ id: crypto.randomUUID(), type: "part", amount, date, note: $("rNote").value.trim() || "Part returned" });
@@ -267,8 +345,9 @@ $("returnBtn").addEventListener("click", async () => {
 });
 $("cancelBtn").addEventListener("click", () => show(editing ? "list" : "dashboard"));
 $("deleteBtn").addEventListener("click", async () => {
-  if (!editing || !confirm(`Delete the ${editing.store} receipt for ${money(editing.total)}?`)) return;
+  if (!editing || !(await confirmBox(`Delete the ${editing.store} receipt for ${money(editing.total)}? This can't be undone.`, "Delete", true))) return;
   await deleteReceipt(editing.id);
+  if (editing.imageId && cap.assets) cap.assets.delete(editing.imageId).catch(() => {});
   await refresh();
   show("list");
 });
@@ -285,10 +364,18 @@ $("editForm").addEventListener("submit", async (e) => {
     coreCharge: round2(parseFloat($("fCore").value) || 0),
     vehicle: $("fVehicle").value.trim(),
     notes: $("fNotes").value.trim(),
-    image: pendingImage,
+    image: editing?.image ?? null,
+    imageId: editing?.imageId ?? null,
     returns: editing ? returnsOf(editing) : [],
   };
-  if (r.coreCharge > r.total) return alert("The core charge can't be more than the receipt total.");
+  if (r.coreCharge > r.total) return toast("The core charge can't be more than the receipt total.");
+  const saveBtn = e.submitter;
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    if (pendingPhoto) await attachPhoto(r, pendingPhoto);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
   // Known suppliers get their proper name; otherwise match the casing of a store you've used before
   // so "joe's garage" and "Joe's Garage" group together.
   r.store = canonicalStore(r.store);
@@ -414,30 +501,57 @@ function loadImage(file) {
     img.src = URL.createObjectURL(file);
   });
 }
-function resize(img, maxSide, quality = 0.85) {
+function resizeCanvas(img, maxSide) {
   const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
   const c = document.createElement("canvas");
   c.width = Math.round(img.width * scale);
   c.height = Math.round(img.height * scale);
   c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-  return c.toDataURL("image/jpeg", quality);
+  return c;
 }
+const resize = (img, maxSide, quality = 0.85) => resizeCanvas(img, maxSide).toDataURL("image/jpeg", quality);
+const toBlob = (canvas, quality) => new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
+const savedKey = () => { try { return localStorage.getItem("claudeKey"); } catch { return null; } };
 
 async function handlePhoto(file) {
   if (!file) return;
   try {
     const img = await loadImage(file);
-    pendingImage = resize(img, 1000, 0.75); // stored copy
-    $("preview").src = pendingImage;
+    const big = resizeCanvas(img, 1000);
+    pendingPhoto = { display: big.toDataURL("image/jpeg", 0.75), thumb: resize(img, 600, 0.6), blob: await toBlob(big, 0.8) };
+    $("preview").src = pendingPhoto.display;
     $("preview").hidden = false;
-    const scanCopy = resize(img, 1800, 0.9); // higher-res copy for reading
-    const key = localStorage.getItem("claudeKey");
-    const data = key ? await readWithClaude(scanCopy, key) : await readWithOCR(scanCopy);
+    let data;
+    if (IN_ARTIFACT) {
+      data = await readWithClaudeHere(await toBlob(resizeCanvas(img, 1800), 0.9));
+    } else {
+      const scanCopy = resize(img, 1800, 0.9); // higher-res copy for reading
+      const key = savedKey();
+      data = key ? await readWithClaude(scanCopy, key) : await readWithOCR(scanCopy);
+    }
     applyExtracted(data);
   } catch (err) {
     console.error(err);
     setStatus(`Couldn't read the receipt automatically (${err.message}). Fill in the fields below.`, true);
   }
+}
+
+// Keep the new photo with the receipt: an artifact asset when possible, else a small inline copy.
+async function attachPhoto(r, photo) {
+  const oldAsset = r.imageId;
+  if (cloud && cap.assets) {
+    try {
+      const up = await cap.assets.upload(photo.blob, { type: "image/jpeg" });
+      r.imageId = up.id;
+      r.image = null;
+      if (oldAsset) cap.assets.delete(oldAsset).catch(() => {});
+      return;
+    } catch (e) {
+      console.warn("Photo upload failed", e);
+    }
+  }
+  r.imageId = null;
+  r.image = cloud ? photo.thumb : photo.display; // keep artifact documents well under their size limit
 }
 $("cameraInput").addEventListener("change", (e) => { handlePhoto(e.target.files[0]); e.target.value = ""; });
 $("fileInput").addEventListener("change", (e) => { handlePhoto(e.target.files[0]); e.target.value = ""; });
@@ -574,9 +688,36 @@ async function readWithClaude(dataUrl, apiKey) {
   return JSON.parse(text);
 }
 
+// In the claude.ai artifact: Claude reads the photo on the viewer's own Claude account (no API key).
+const SAMPLE_ERRORS = {
+  not_granted: "you chose not to let this page use Claude",
+  sampling_disabled: "Claude isn't available on this account",
+  images_unavailable: "photo reading isn't available here",
+  rate_limited: "Claude is busy or you've hit your usage limit, try again later",
+  image_rejected: "that image couldn't be read, try another photo",
+  refused: "Claude couldn't read this photo",
+  invalid_json: "Claude's answer was unclear, try again",
+};
+async function readWithClaudeHere(blob) {
+  if (!cap.sample) throw new Error("reading receipts isn't available here");
+  setStatus("Reading receipt with Claude… (the first time, Claude asks to allow this)");
+  const fields = Object.entries(RECEIPT_SCHEMA.properties).map(([k, v]) => `- ${k}: ${v.description}`).join("\n");
+  try {
+    return await cap.sample.json(
+      "The image is a photo of a receipt for vehicle or equipment parts. Read it and reply with only one JSON object " +
+      "with exactly these keys (use null for anything you can't read):\n" + fields +
+      '\nExample: {"store":"AutoZone","total":96.29,"date":"2026-11-25","parts":"Brake caliper","part_numbers":"C1234","core_charge":25}',
+      { images: [blob] },
+    );
+  } catch (e) {
+    throw new Error(SAMPLE_ERRORS[e?.code] || "Claude couldn't read it right now");
+  }
+}
+
 // ---------- Settings ----------
 function loadKeyUI() {
-  const k = localStorage.getItem("claudeKey");
+  if (IN_ARTIFACT) return;
+  const k = savedKey();
   $("apiKey").value = "";
   $("keyStatus").textContent = k ? `Using Claude to read receipts (key ending …${k.slice(-4)}).` : "Using free on-device text reading.";
 }
@@ -597,10 +738,17 @@ const csvRow = (r) => ({
   partsRefunded: round2(returnsOf(r).filter((x) => x.type === "part").reduce((a, x) => a + x.amount, 0)) || "",
   net: net(r),
 });
-$("exportBtn").addEventListener("click", () => {
+$("exportBtn").addEventListener("click", async () => {
   const rows = [COLS.join(","), ...[...receipts].sort((a, b) => a.date.localeCompare(b.date)).map((r) => { const x = csvRow(r); return COLS.map((c) => csvCell(x[c])).join(","); })];
-  const blob = new Blob([rows.join("\n")], { type: "text/csv" });
-  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `parts-receipts-${todayISO()}.csv` });
+  const csv = rows.join("\n"), filename = `parts-receipts-${todayISO()}.csv`;
+  if (IN_ARTIFACT) {
+    if (!cap.downloads) return toast("Saving files isn't available here. Open the artifact in a browser to export.");
+    try { await cap.downloads.save({ filename, data: csv }); }
+    catch (err) { if (err?.code !== "declined") toast(err?.code === "host_unavailable" ? "This app can't save files. Open the artifact in a browser to export." : "Couldn't save the file. Try again."); }
+    return;
+  }
+  const blob = new Blob([csv], { type: "text/csv" });
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: filename });
   a.click();
 });
 function parseCSV(text) {
@@ -634,16 +782,36 @@ $("importInput").addEventListener("change", async (e) => {
     if (coreCharge > 0 && coreDate) returns.push({ id: crypto.randomUUID(), type: "core", amount: coreCharge, date: coreDate, note: "Core returned" });
     await putReceipt({
       id: crypto.randomUUID(), created: Date.now(), image: null,
-      date, store: normStore(row[idx.store]), total, coreCharge, returns,
+      date, store: canonicalStore(normStore(row[idx.store])), total, coreCharge, returns,
       parts: row[idx.parts] ?? "", partNumber: (row[idx.partNumber] ?? "").toUpperCase(), vehicle: row[idx.vehicle] ?? "", notes: row[idx.notes] ?? "",
     });
     n++;
   }
   await refresh();
-  alert(`Imported ${n} receipt${n === 1 ? "" : "s"}.`);
+  toast(`Imported ${n} receipt${n === 1 ? "" : "s"}.`);
 });
 
 // ---------- Boot ----------
-if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js");
-if (navigator.storage?.persist) navigator.storage.persist();
-refresh();
+// Fix store names saved before auto-correct existed (e.g. "Autozone" → "AutoZone"). Runs once per load.
+async function fixStoreNames() {
+  for (const r of receipts) {
+    const fixed = canonicalStore(r.store);
+    if (fixed !== r.store) { r.store = fixed; await putReceipt(r); }
+  }
+}
+(async () => {
+  if (IN_ARTIFACT) {
+    // Artifact: no API key or offline install; receipts live in the Claude account.
+    $("keyCard").hidden = true;
+    $("artifactNote").hidden = false;
+    $("dataNote").textContent = "Your receipts are saved to your Claude account in this artifact, so they show up wherever you open it. Export a CSV backup now and then.";
+    setStoreNote("Loading your receipts…");
+    await refresh(); // draw the empty page while the store answers
+    await initArtifact();
+  } else {
+    if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js");
+    if (navigator.storage?.persist) navigator.storage.persist();
+  }
+  await refresh();
+  await fixStoreNames();
+})();

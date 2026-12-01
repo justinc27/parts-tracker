@@ -20,6 +20,7 @@
   </header>
 
   <main>
+    <div id="storeNote" class="status" role="status" hidden></div>
     <!-- DASHBOARD -->
     <section id="view-dashboard" class="view active">
       <div class="card total-card">
@@ -146,7 +147,11 @@
 
     <!-- SETTINGS -->
     <section id="view-settings" class="view">
-      <div class="card">
+      <div class="card" id="artifactNote" hidden>
+        <h2>Receipt reading</h2>
+        <p class="muted">Photos are read by Claude using your Claude account. The first time you scan, Claude asks you to allow it.</p>
+      </div>
+      <div class="card" id="keyCard">
         <h2>Receipt reading</h2>
         <p class="muted">By default receipts are read on your device with free OCR. For much better accuracy (faded or crumpled receipts, handwritten totals), add a Claude API key. It is stored only on this device.</p>
         <label>Claude API key (optional)
@@ -160,13 +165,24 @@
       </div>
       <div class="card">
         <h2>Data</h2>
-        <p class="muted">Everything is saved in this browser on this device. Export a CSV backup from the Receipts tab regularly.</p>
+        <p class="muted" id="dataNote">Everything is saved in this browser on this device. Export a CSV backup from the Receipts tab regularly.</p>
         <label class="secondary file-btn full">Import CSV backup
           <input id="importInput" type="file" accept=".csv,text/csv" hidden />
         </label>
       </div>
     </section>
   </main>
+
+  <div id="dialog" class="dialog-backdrop" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogMsg">
+      <p id="dialogMsg"></p>
+      <div class="actions">
+        <button type="button" id="dialogCancel" class="secondary">Cancel</button>
+        <button type="button" id="dialogOk" class="primary">OK</button>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
 
   <nav class="tabbar">
     <button data-view="dashboard" class="tab active">📊<span>Summary</span></button>
