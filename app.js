@@ -276,6 +276,7 @@ function openEditor(r) {
   $("deleteBtn").hidden = !r;
   $("preview").hidden = !imgSrc(r);
   if (imgSrc(r)) $("preview").src = imgSrc(r);
+  $("cropBtn").hidden = true; // cropping is for a photo just taken
   setStatus(null);
   renderReturns();
   show("edit");
@@ -513,19 +514,243 @@ const resize = (img, maxSide, quality = 0.85) => resizeCanvas(img, maxSide).toDa
 const toBlob = (canvas, quality) => new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
 const savedKey = () => { try { return localStorage.getItem("claudeKey"); } catch { return null; } };
 
+// ---------- Receipt cut-out ----------
+// Finds the receipt in a photo (bright, plain paper against a darker background) and returns its four
+// corners [top-left, top-right, bottom-right, bottom-left] in the photo's pixels, or null when unsure.
+function findReceipt(src) {
+  const scale = Math.min(1, 240 / Math.max(src.width, src.height));
+  const w = Math.max(8, Math.round(src.width * scale)), h = Math.max(8, Math.round(src.height * scale)), n = w * h;
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(src, 0, 0, w, h);
+  const px = ctx.getImageData(0, 0, w, h).data;
+  const lum = new Uint8Array(n), sat = new Float32Array(n), hist = new Array(256).fill(0);
+  for (let i = 0; i < n; i++) {
+    const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2], mx = Math.max(r, g, b);
+    lum[i] = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+    sat[i] = mx ? (mx - Math.min(r, g, b)) / mx : 0;
+    hist[lum[i]]++;
+  }
+  // Split light from dark (Otsu's method).
+  let all = 0, sumB = 0, wB = 0, best = -1, thr = 128;
+  for (let t = 0; t < 256; t++) all += t * hist[t];
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (!wB || wB === n) continue;
+    sumB += t * hist[t];
+    const v = wB * (n - wB) * (sumB / wB - (all - sumB) / (n - wB)) ** 2;
+    if (v > best) { best = v; thr = t; }
+  }
+  let mask = new Uint8Array(n);
+  for (let i = 0; i < n; i++) mask[i] = lum[i] > thr && sat[i] < 0.35 ? 1 : 0;
+  mask = morph(morph(mask, w, h, 2, true), w, h, 2, false); // fill the gaps left by printed text
+
+  // Biggest light patch = the receipt.
+  const label = new Int32Array(n).fill(-1), stack = [];
+  let bestId = -1, bestSize = 0;
+  for (let s = 0; s < n; s++) {
+    if (!mask[s] || label[s] >= 0) continue;
+    let size = 0;
+    label[s] = s; stack.push(s);
+    while (stack.length) {
+      const p = stack.pop(), x = p % w;
+      size++;
+      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) {
+        if (q >= 0 && q < n && mask[q] && label[q] < 0) { label[q] = s; stack.push(q); }
+      }
+    }
+    if (size > bestSize) { bestSize = size; bestId = s; }
+  }
+  if (bestSize < n * 0.04 || bestSize > n * 0.97) return null;
+  // A receipt rarely runs along the photo's edges; a bright counter or wall does.
+  let edge = 0;
+  for (let x = 0; x < w; x++) edge += (label[x] === bestId) + (label[n - w + x] === bestId);
+  for (let y = 0; y < h; y++) edge += (label[y * w] === bestId) + (label[y * w + w - 1] === bestId);
+  if (edge > (w + h) * 2 * 0.2) return null;
+
+  // Corners: extreme points along the diagonals (upright receipts) or the axes (tilted ones), whichever is bigger.
+  const ext = { a: [Infinity], b: [-Infinity], c: [-Infinity], d: [Infinity], t: [Infinity], r: [-Infinity], bt: [-Infinity], l: [Infinity] };
+  let inSum = 0, outSum = 0;
+  for (let i = 0; i < n; i++) {
+    if (label[i] !== bestId) { outSum += lum[i]; continue; }
+    inSum += lum[i];
+    const x = i % w, y = (i / w) | 0, pt = [x + 0.5, y + 0.5];
+    if (x + y < ext.a[0]) ext.a = [x + y, pt];
+    if (x - y > ext.b[0]) ext.b = [x - y, pt];
+    if (x + y > ext.c[0]) ext.c = [x + y, pt];
+    if (x - y < ext.d[0]) ext.d = [x - y, pt];
+    if (y < ext.t[0]) ext.t = [y, pt];
+    if (x > ext.r[0]) ext.r = [x, pt];
+    if (y > ext.bt[0]) ext.bt = [y, pt];
+    if (x < ext.l[0]) ext.l = [x, pt];
+  }
+  if (inSum / bestSize - outSum / (n - bestSize) < 25) return null; // receipt doesn't stand out from the background
+  const diag = [ext.a[1], ext.b[1], ext.c[1], ext.d[1]], axes = [ext.t[1], ext.r[1], ext.bt[1], ext.l[1]];
+  let quad = quadArea(diag) >= quadArea(axes) ? diag : axes;
+  const area = quadArea(quad);
+  if (bestSize / area < 0.8 || area > n * 0.97) return null; // not a clean four-sided shape
+
+  // Order clockwise from the top-left, push out slightly so no edge is cut, and scale up to the photo.
+  const cx = quad.reduce((a, p) => a + p[0], 0) / 4, cy = quad.reduce((a, p) => a + p[1], 0) / 4;
+  quad.sort((p, q) => Math.atan2(p[1] - cy, p[0] - cx) - Math.atan2(q[1] - cy, q[0] - cx));
+  const start = quad.reduce((bi, p, i) => (p[0] + p[1] < quad[bi][0] + quad[bi][1] ? i : bi), 0);
+  quad = [...quad.slice(start), ...quad.slice(0, start)];
+  return quad.map(([x, y]) => [
+    Math.min(src.width, Math.max(0, (cx + (x - cx) * 1.03) / scale)),
+    Math.min(src.height, Math.max(0, (cy + (y - cy) * 1.03) / scale)),
+  ]);
+}
+// Grow (or shrink) the light areas of a mask by r pixels.
+function morph(m, w, h, r, grow) {
+  const tmp = new Uint8Array(m.length), out = new Uint8Array(m.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = grow ? 0 : 1;
+    for (let k = -r; k <= r; k++) { const s = m[y * w + Math.min(w - 1, Math.max(0, x + k))]; v = grow ? v | s : v & s; }
+    tmp[y * w + x] = v;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = grow ? 0 : 1;
+    for (let k = -r; k <= r; k++) { const s = tmp[Math.min(h - 1, Math.max(0, y + k)) * w + x]; v = grow ? v | s : v & s; }
+    out[y * w + x] = v;
+  }
+  return out;
+}
+function quadArea(q) {
+  let a = 0;
+  for (let i = 0; i < 4; i++) { const [x1, y1] = q[i], [x2, y2] = q[(i + 1) % 4]; a += x1 * y2 - x2 * y1; }
+  return Math.abs(a) / 2;
+}
+// Cut out the four-cornered area of a canvas and straighten it into a rectangle.
+function warpQuad(src, quad, maxSide = 1800) {
+  const [tl, tr, br, bl] = quad, dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  let W = Math.max(dist(tl, tr), dist(bl, br)), H = Math.max(dist(tl, bl), dist(tr, br));
+  const k = Math.min(1, maxSide / Math.max(W, H));
+  W = Math.max(1, Math.round(W * k)); H = Math.max(1, Math.round(H * k));
+  const sw = src.width, sh = src.height, sd = src.getContext("2d").getImageData(0, 0, sw, sh).data;
+  const out = document.createElement("canvas");
+  out.width = W; out.height = H;
+  const octx = out.getContext("2d"), od = octx.createImageData(W, H), o = od.data;
+  // Map the unit square onto the corners (Heckbert's square-to-quad formula).
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = quad;
+  const dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3;
+  const den = dx1 * dy2 - dx2 * dy1 || 1e-9;
+  const g = (dx3 * dy2 - dx2 * dy3) / den, hh = (dx1 * dy3 - dx3 * dy1) / den;
+  const a = x1 - x0 + g * x1, b = x3 - x0 + hh * x3, d = y1 - y0 + g * y1, e = y3 - y0 + hh * y3;
+  for (let j = 0; j < H; j++) {
+    const v = (j + 0.5) / H;
+    for (let i = 0; i < W; i++) {
+      const u = (i + 0.5) / W, z = g * u + hh * v + 1;
+      const x = Math.min(sw - 1, Math.max(0, (a * u + b * v + x0) / z - 0.5));
+      const y = Math.min(sh - 1, Math.max(0, (d * u + e * v + y0) / z - 0.5));
+      const xi = x | 0, yi = y | 0, fx = x - xi, fy = y - yi, xj = Math.min(sw - 1, xi + 1), yj = Math.min(sh - 1, yi + 1);
+      const p00 = (yi * sw + xi) * 4, p10 = (yi * sw + xj) * 4, p01 = (yj * sw + xi) * 4, p11 = (yj * sw + xj) * 4, q = (j * W + i) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        o[q + ch] = (sd[p00 + ch] * (1 - fx) + sd[p10 + ch] * fx) * (1 - fy) + (sd[p01 + ch] * (1 - fx) + sd[p11 + ch] * fx) * fy;
+      }
+      o[q + 3] = 255;
+    }
+  }
+  octx.putImageData(od, 0, 0);
+  return out;
+}
+// (Re)build the saved copies of a new photo from its cut-out (or the whole photo when there's no cut-out).
+async function buildPhoto(p) {
+  p.paper = p.quad ? warpQuad(p.source, p.quad) : p.source;
+  const big = resizeCanvas(p.paper, 1000);
+  Object.assign(p, { display: big.toDataURL("image/jpeg", 0.75), thumb: resize(p.paper, 600, 0.6), blob: await toBlob(big, 0.8) });
+  $("preview").src = p.display;
+  $("preview").hidden = false;
+  $("cropBtn").hidden = false;
+  $("cropBtn").textContent = p.quad ? "✂️ Adjust crop" : "✂️ Crop to receipt";
+}
+
+// Crop screen: drag the four corners onto the receipt's edges.
+let crop = null;
+function openCropper() {
+  const p = pendingPhoto;
+  if (!p) return;
+  $("cropper").hidden = false;
+  const stage = $("cropStage"), cv = $("cropCanvas"), dpr = window.devicePixelRatio || 1;
+  const s = Math.min((stage.clientWidth - 32) / p.source.width, (stage.clientHeight - 32) / p.source.height);
+  cv.style.width = `${p.source.width * s}px`;
+  cv.style.height = `${p.source.height * s}px`;
+  cv.width = Math.round(p.source.width * s * dpr);
+  cv.height = Math.round(p.source.height * s * dpr);
+  const W = p.source.width, H = p.source.height, m = 0.08;
+  const quad = p.quad ?? [[W * m, H * m], [W * (1 - m), H * m], [W * (1 - m), H * (1 - m)], [W * m, H * (1 - m)]];
+  crop = { quad: quad.map((pt) => [...pt]), s, dpr, drag: -1 };
+  drawCrop();
+}
+function drawCrop() {
+  const p = pendingPhoto, cv = $("cropCanvas"), ctx = cv.getContext("2d"), { quad, s, dpr } = crop;
+  ctx.setTransform(s * dpr, 0, 0, s * dpr, 0, 0);
+  ctx.drawImage(p.source, 0, 0);
+  ctx.beginPath();
+  ctx.rect(0, 0, p.source.width, p.source.height);
+  quad.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+  ctx.fillStyle = "rgba(0,0,0,.55)";
+  ctx.fill("evenodd");
+  ctx.beginPath();
+  quad.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+  ctx.lineWidth = 2.5 / s;
+  ctx.strokeStyle = "#fb923c";
+  ctx.stroke();
+  for (const [x, y] of quad) {
+    ctx.beginPath();
+    ctx.arc(x, y, 13 / s, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,.9)";
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+function cropPoint(e) {
+  const r = $("cropCanvas").getBoundingClientRect();
+  return [(e.clientX - r.left) / crop.s, (e.clientY - r.top) / crop.s];
+}
+$("cropCanvas").addEventListener("pointerdown", (e) => {
+  const [x, y] = cropPoint(e);
+  let best = -1, bestD = 44 / crop.s; // finger-sized grab area
+  crop.quad.forEach(([qx, qy], i) => { const d = Math.hypot(qx - x, qy - y); if (d < bestD) { bestD = d; best = i; } });
+  crop.drag = best;
+  if (best >= 0) $("cropCanvas").setPointerCapture(e.pointerId);
+});
+$("cropCanvas").addEventListener("pointermove", (e) => {
+  if (!crop || crop.drag < 0) return;
+  const [x, y] = cropPoint(e), src = pendingPhoto.source;
+  crop.quad[crop.drag] = [Math.min(src.width, Math.max(0, x)), Math.min(src.height, Math.max(0, y))];
+  drawCrop();
+});
+const endDrag = () => { if (crop) crop.drag = -1; };
+$("cropCanvas").addEventListener("pointerup", endDrag);
+$("cropCanvas").addEventListener("pointercancel", endDrag);
+async function closeCropper(quad) {
+  $("cropper").hidden = true;
+  if (quad !== undefined && pendingPhoto) { pendingPhoto.quad = quad; await buildPhoto(pendingPhoto); }
+  crop = null;
+}
+$("cropBtn").addEventListener("click", openCropper);
+$("cropDone").addEventListener("click", () => closeCropper(quadArea(crop.quad) > 100 ? crop.quad : null));
+$("cropWhole").addEventListener("click", () => closeCropper(null));
+$("cropCancel").addEventListener("click", () => closeCropper());
+
 async function handlePhoto(file) {
   if (!file) return;
   try {
     const img = await loadImage(file);
-    const big = resizeCanvas(img, 1000);
-    pendingPhoto = { display: big.toDataURL("image/jpeg", 0.75), thumb: resize(img, 600, 0.6), blob: await toBlob(big, 0.8) };
-    $("preview").src = pendingPhoto.display;
-    $("preview").hidden = false;
+    const source = resizeCanvas(img, 2000);
+    let quad = null;
+    try { quad = findReceipt(source); } catch (e) { console.warn("Couldn't find the receipt edges", e); }
+    pendingPhoto = { source, quad };
+    await buildPhoto(pendingPhoto);
+    const paper = pendingPhoto.paper; // Claude / OCR read just the receipt
     let data;
     if (IN_ARTIFACT) {
-      data = await readWithClaudeHere(await toBlob(resizeCanvas(img, 1800), 0.9));
+      data = await readWithClaudeHere(await toBlob(resizeCanvas(paper, 1800), 0.9));
     } else {
-      const scanCopy = resize(img, 1800, 0.9); // higher-res copy for reading
+      const scanCopy = resize(paper, 1800, 0.9); // higher-res copy for reading
       const key = savedKey();
       data = key ? await readWithClaude(scanCopy, key) : await readWithOCR(scanCopy);
     }

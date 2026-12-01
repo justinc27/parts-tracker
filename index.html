@@ -83,6 +83,7 @@
 
         <div id="scanStatus" class="status" hidden></div>
         <img id="preview" class="preview" alt="Receipt preview" hidden />
+        <button type="button" id="cropBtn" class="secondary crop-btn" hidden>✂️ Adjust crop</button>
 
         <form id="editForm">
           <label>Store / where you got it
@@ -180,6 +181,15 @@
         <button type="button" id="dialogCancel" class="secondary">Cancel</button>
         <button type="button" id="dialogOk" class="primary">OK</button>
       </div>
+    </div>
+  </div>
+  <div id="cropper" class="cropper" role="dialog" aria-modal="true" aria-label="Crop the receipt" hidden>
+    <p class="cropper-tip">Drag the corners to the edges of the receipt.</p>
+    <div id="cropStage" class="cropper-stage"><canvas id="cropCanvas"></canvas></div>
+    <div class="cropper-actions">
+      <button type="button" id="cropWhole" class="secondary">Whole photo</button>
+      <button type="button" id="cropCancel" class="secondary">Cancel</button>
+      <button type="button" id="cropDone" class="primary">Done</button>
     </div>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>
