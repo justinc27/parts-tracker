@@ -35,6 +35,14 @@ The same code runs in two places:
   own account, no key). In the web app: free on-device OCR (Tesseract.js from jsDelivr) with heuristics in
   `parseReceiptText`, or `readWithClaude` with a Claude API key saved in Settings. Both use `RECEIPT_SCHEMA`.
   Results always land in an editable form.
+- Receipt cut-out: a new photo is drawn to a canvas (`pendingPhoto.source`, max 2000 px); `findReceipt` looks for
+  the bright paper against a darker background and returns its 4 corners (or null when unsure, e.g. a white
+  receipt on a white counter), `warpQuad` straightens it, and `buildPhoto` makes the saved copies from the
+  cut-out. Scanning reads the cut-out. Paper may run off the photo: each side inside the photo must be a sharp
+  edge. The "Adjust crop" button (`openCropper`) lets the owner drag the corners or keep the whole photo; it
+  shows only for a photo just taken. Test detection changes against real receipt photos, not only synthetic ones.
+- Saving: the `saving` flag keeps the Save button locked ("Saving…") until the receipt is stored. Before it,
+  a second tap during the photo upload saved a duplicate.
 - Store names: `COMMON_SUPPLIERS` drives the autofill dropdown and `canonicalStore()` corrects names to their
   proper spelling/capitalization (e.g. "autozone #12" → "AutoZone"). Add suppliers to that list when asked.
 - Dates: always use the local date (`todayISO()`), never `toISOString()` directly; that caused a UTC off-by-one bug.
@@ -55,3 +63,20 @@ The same code runs in two places:
 
 Keep the UI simple and thumb-friendly (big tap targets, works one-handed on an iPhone). Don't add accounts,
 cloud sync or a backend unless the owner asks; they chose to postpone that.
+
+## Receipt reading decision (December 2026)
+
+The owner decided to **keep Claude for reading receipts** and to revisit this as a standalone app is developed.
+
+- Today the claude.ai artifact is the accurate scanner: Claude reads photos on the owner's Claude subscription,
+  at no extra cost. The web app's free OCR + rules (`parseReceiptText`) is much less accurate; that is expected.
+- A standalone app can't use the owner's Claude account. Options weighed for later:
+  - **Claude through the API:** same accuracy as the artifact. Needs an Anthropic API account (billed per scan)
+    and, for anyone but the owner, a small server holding the key (never ship a key inside the app). The web
+    app's Settings API key path (`readWithClaude`) is the same route, so it can be used to compare accuracy now.
+  - **Apple's free on-device tools (native iOS app):** VisionKit document scanner (auto crop), Vision text
+    recognition, and on Apple Intelligence iPhones (15 Pro or later) the Foundation Models framework to pull
+    out the fields. Free and offline, likely a bit less accurate on messy invoices; older iPhones lack the AI.
+  - The App Store will need a privacy notice if photos are sent to Anthropic.
+- Also discussed, not built: an iPhone Shortcut using Apple's Live Text to send receipt text to the web app,
+  and a shared (team-wide) receipt list in the artifact. Build either only if the owner asks.
