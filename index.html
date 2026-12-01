@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Parts Tracker</title>
+  <meta name="theme-color" content="#1f2937" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Parts" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Parts Tracker</h1>
+    <button id="settingsBtn" class="icon-btn" aria-label="Settings">⚙</button>
+  </header>
+
+  <main>
+    <!-- DASHBOARD -->
+    <section id="view-dashboard" class="view active">
+      <div class="card total-card">
+        <div class="label">Total spent on parts</div>
+        <div id="grandTotal" class="big">$0.00</div>
+        <div id="receiptCount" class="muted">0 receipts</div>
+        <div id="paidLine" class="muted" hidden></div>
+        <div class="filter-row">
+          <label for="rangeSel">Period</label>
+          <select id="rangeSel">
+            <option value="all">All time</option>
+            <option value="year">This year</option>
+            <option value="month">This month</option>
+            <option value="30">Last 30 days</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="card cores-card" id="coresCard" hidden>
+        <h2>Outstanding cores <span id="coresTotal" class="pill"></span></h2>
+        <p class="muted small">Core charges you'll get back when you return the old part.</p>
+        <div id="coresList"></div>
+      </div>
+
+      <div class="card">
+        <h2>By store</h2>
+        <div id="byStore" class="bars"><p class="muted">No receipts yet. Tap the camera button to add one.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>By month</h2>
+        <div id="byMonth" class="bars"></div>
+      </div>
+    </section>
+
+    <!-- RECEIPTS LIST -->
+    <section id="view-list" class="view">
+      <div class="card">
+        <input id="search" type="search" placeholder="Search store, part, part #, notes…" />
+        <div id="list"></div>
+        <button id="exportBtn" class="secondary full">Export CSV</button>
+      </div>
+    </section>
+
+    <!-- ADD / EDIT -->
+    <section id="view-edit" class="view">
+      <div class="card">
+        <h2 id="editTitle">Add receipt</h2>
+
+        <div class="capture-row">
+          <label class="primary file-btn">
+            📷 Take photo
+            <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden />
+          </label>
+          <label class="secondary file-btn">
+            🖼 Choose image
+            <input id="fileInput" type="file" accept="image/*" hidden />
+          </label>
+        </div>
+
+        <div id="scanStatus" class="status" hidden></div>
+        <img id="preview" class="preview" alt="Receipt preview" hidden />
+
+        <form id="editForm">
+          <label>Store / where you got it
+            <div class="ac">
+              <input id="fStore" required placeholder="e.g. AutoZone" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="storeSuggest" aria-expanded="false" />
+              <ul id="storeSuggest" class="ac-list" role="listbox" hidden></ul>
+            </div>
+          </label>
+          <div class="two">
+            <label>Total ($)
+              <input id="fTotal" type="number" step="0.01" min="0" inputmode="decimal" required />
+            </label>
+            <label>Date
+              <input id="fDate" type="date" required />
+            </label>
+          </div>
+          <label>Part(s)
+            <input id="fParts" placeholder="e.g. Brake pads, rotors" />
+          </label>
+          <label>Part number(s)
+            <input id="fPartNo" autocapitalize="characters" autocomplete="off" placeholder="e.g. D1092, 18A1234" />
+          </label>
+          <label>Core charge ($) — leave blank if none
+            <input id="fCore" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0.00" />
+          </label>
+          <label>Vehicle / project (optional)
+            <input id="fVehicle" list="vehicleList" placeholder="e.g. 2012 F-150" />
+            <datalist id="vehicleList"></datalist>
+          </label>
+          <label>Notes
+            <textarea id="fNotes" rows="2"></textarea>
+          </label>
+          <div class="actions">
+            <button type="button" id="cancelBtn" class="secondary">Cancel</button>
+            <button type="button" id="deleteBtn" class="danger" hidden>Delete</button>
+            <button type="submit" class="primary">Save</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card" id="returnsCard" hidden>
+        <h2>Returns &amp; cores</h2>
+        <div id="netLine" class="net-line"></div>
+        <div id="coreStatus"></div>
+        <div id="returnHistory"></div>
+        <h3>Return a part</h3>
+        <div class="two">
+          <label>Refund amount ($)
+            <input id="rAmount" type="number" step="0.01" min="0.01" inputmode="decimal" />
+          </label>
+          <label>Return date
+            <input id="rDate" type="date" />
+          </label>
+        </div>
+        <label>What was returned
+          <input id="rNote" placeholder="e.g. Wrong alternator" />
+        </label>
+        <label class="check" id="rCoreWrap"><input type="checkbox" id="rCore" /> Also refund the core charge (<span id="rCoreAmt"></span>)</label>
+        <button type="button" id="returnBtn" class="secondary full">Record return</button>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="view">
+      <div class="card">
+        <h2>Receipt reading</h2>
+        <p class="muted">By default receipts are read on your device with free OCR. For much better accuracy (faded or crumpled receipts, handwritten totals), add a Claude API key. It is stored only on this device.</p>
+        <label>Claude API key (optional)
+          <input id="apiKey" type="password" autocomplete="off" placeholder="sk-ant-…" />
+        </label>
+        <div class="actions">
+          <button id="saveKeyBtn" class="primary">Save key</button>
+          <button id="clearKeyBtn" class="secondary">Remove key</button>
+        </div>
+        <p id="keyStatus" class="muted"></p>
+      </div>
+      <div class="card">
+        <h2>Data</h2>
+        <p class="muted">Everything is saved in this browser on this device. Export a CSV backup from the Receipts tab regularly.</p>
+        <label class="secondary file-btn full">Import CSV backup
+          <input id="importInput" type="file" accept=".csv,text/csv" hidden />
+        </label>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-view="dashboard" class="tab active">📊<span>Summary</span></button>
+    <button id="addBtn" class="tab add">＋</button>
+    <button data-view="list" class="tab">🧾<span>Receipts</span></button>
+  </nav>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
