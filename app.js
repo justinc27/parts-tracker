@@ -352,8 +352,10 @@ $("deleteBtn").addEventListener("click", async () => {
   await refresh();
   show("list");
 });
+let saving = false; // one save at a time, so a second tap can't save the receipt twice
 $("editForm").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (saving) return;
   const r = {
     id: editing?.id ?? crypto.randomUUID(),
     created: editing?.created ?? Date.now(),
@@ -370,21 +372,29 @@ $("editForm").addEventListener("submit", async (e) => {
     returns: editing ? returnsOf(editing) : [],
   };
   if (r.coreCharge > r.total) return toast("The core charge can't be more than the receipt total.");
-  const saveBtn = e.submitter;
-  if (saveBtn) saveBtn.disabled = true;
+  const saveBtn = $("editForm").querySelector('button[type="submit"]');
+  saving = true;
+  saveBtn.disabled = true;
+  saveBtn.textContent = "Saving…";
   try {
     if (pendingPhoto) await attachPhoto(r, pendingPhoto);
+    // Known suppliers get their proper name; otherwise match the casing of a store you've used before
+    // so "joe's garage" and "Joe's Garage" group together.
+    r.store = canonicalStore(r.store);
+    const existing = receipts.find((x) => x.store.toLowerCase() === r.store.toLowerCase());
+    if (existing && !COMMON_SUPPLIERS.includes(r.store)) r.store = existing.store;
+    await putReceipt(r);
+    pendingPhoto = null;
+    await refresh();
+    show("dashboard");
+  } catch (err) {
+    console.error(err);
+    toast("Couldn't save the receipt. Try again.");
   } finally {
-    if (saveBtn) saveBtn.disabled = false;
+    saving = false;
+    saveBtn.disabled = false;
+    saveBtn.textContent = "Save";
   }
-  // Known suppliers get their proper name; otherwise match the casing of a store you've used before
-  // so "joe's garage" and "Joe's Garage" group together.
-  r.store = canonicalStore(r.store);
-  const existing = receipts.find((x) => x.store.toLowerCase() === r.store.toLowerCase());
-  if (existing && !COMMON_SUPPLIERS.includes(r.store)) r.store = existing.store;
-  await putReceipt(r);
-  await refresh();
-  show("dashboard");
 });
 
 // ---------- Supplier autofill ----------
@@ -518,7 +528,7 @@ const savedKey = () => { try { return localStorage.getItem("claudeKey"); } catch
 // Finds the receipt in a photo (bright, plain paper against a darker background) and returns its four
 // corners [top-left, top-right, bottom-right, bottom-left] in the photo's pixels, or null when unsure.
 function findReceipt(src) {
-  const scale = Math.min(1, 240 / Math.max(src.width, src.height));
+  const scale = Math.min(1, 320 / Math.max(src.width, src.height));
   const w = Math.max(8, Math.round(src.width * scale)), h = Math.max(8, Math.round(src.height * scale)), n = w * h;
   const c = document.createElement("canvas");
   c.width = w; c.height = h;
@@ -542,64 +552,98 @@ function findReceipt(src) {
     const v = wB * (n - wB) * (sumB / wB - (all - sumB) / (n - wB)) ** 2;
     if (v > best) { best = v; thr = t; }
   }
-  let mask = new Uint8Array(n);
-  for (let i = 0; i < n; i++) mask[i] = lum[i] > thr && sat[i] < 0.35 ? 1 : 0;
-  mask = morph(morph(mask, w, h, 2, true), w, h, 2, false); // fill the gaps left by printed text
+  // Paper in shadow can be darker than that split, so also try lower brightness levels (lowest first);
+  // a level that lets in the background fails the shape and edge checks below.
+  for (const f of [0.55, 0.7, 0.85, 1]) {
+    const quad = paperAt(Math.max(40, thr * f));
+    if (quad) return quad.map(([x, y]) => [Math.min(src.width, x / scale), Math.min(src.height, y / scale)]);
+  }
+  return null;
 
-  // Biggest light patch = the receipt.
-  const label = new Int32Array(n).fill(-1), stack = [];
-  let bestId = -1, bestSize = 0;
-  for (let s = 0; s < n; s++) {
-    if (!mask[s] || label[s] >= 0) continue;
-    let size = 0;
-    label[s] = s; stack.push(s);
-    while (stack.length) {
-      const p = stack.pop(), x = p % w;
-      size++;
-      for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) {
-        if (q >= 0 && q < n && mask[q] && label[q] < 0) { label[q] = s; stack.push(q); }
+  function paperAt(level) {
+    let mask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) mask[i] = lum[i] > level && sat[i] < 0.35 ? 1 : 0;
+    mask = morph(morph(mask, w, h, 1, true), w, h, 1, false); // fill small gaps left by printed text (not thin strips of table)
+
+    // Biggest light patch = the receipt.
+    const label = new Int32Array(n).fill(-1), stack = [];
+    let bestId = -1, bestSize = 0;
+    for (let s = 0; s < n; s++) {
+      if (!mask[s] || label[s] >= 0) continue;
+      let size = 0;
+      label[s] = s; stack.push(s);
+      while (stack.length) {
+        const p = stack.pop(), x = p % w;
+        size++;
+        for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w]) {
+          if (q >= 0 && q < n && mask[q] && label[q] < 0) { label[q] = s; stack.push(q); }
+        }
       }
+      if (size > bestSize) { bestSize = size; bestId = s; }
     }
-    if (size > bestSize) { bestSize = size; bestId = s; }
-  }
-  if (bestSize < n * 0.04 || bestSize > n * 0.97) return null;
-  // A receipt rarely runs along the photo's edges; a bright counter or wall does.
-  let edge = 0;
-  for (let x = 0; x < w; x++) edge += (label[x] === bestId) + (label[n - w + x] === bestId);
-  for (let y = 0; y < h; y++) edge += (label[y * w] === bestId) + (label[y * w + w - 1] === bestId);
-  if (edge > (w + h) * 2 * 0.2) return null;
+    if (bestSize < n * 0.04) return null;
 
-  // Corners: extreme points along the diagonals (upright receipts) or the axes (tilted ones), whichever is bigger.
-  const ext = { a: [Infinity], b: [-Infinity], c: [-Infinity], d: [Infinity], t: [Infinity], r: [-Infinity], bt: [-Infinity], l: [Infinity] };
-  let inSum = 0, outSum = 0;
-  for (let i = 0; i < n; i++) {
-    if (label[i] !== bestId) { outSum += lum[i]; continue; }
-    inSum += lum[i];
-    const x = i % w, y = (i / w) | 0, pt = [x + 0.5, y + 0.5];
-    if (x + y < ext.a[0]) ext.a = [x + y, pt];
-    if (x - y > ext.b[0]) ext.b = [x - y, pt];
-    if (x + y > ext.c[0]) ext.c = [x + y, pt];
-    if (x - y < ext.d[0]) ext.d = [x - y, pt];
-    if (y < ext.t[0]) ext.t = [y, pt];
-    if (x > ext.r[0]) ext.r = [x, pt];
-    if (y > ext.bt[0]) ext.bt = [y, pt];
-    if (x < ext.l[0]) ext.l = [x, pt];
-  }
-  if (inSum / bestSize - outSum / (n - bestSize) < 25) return null; // receipt doesn't stand out from the background
-  const diag = [ext.a[1], ext.b[1], ext.c[1], ext.d[1]], axes = [ext.t[1], ext.r[1], ext.bt[1], ext.l[1]];
-  let quad = quadArea(diag) >= quadArea(axes) ? diag : axes;
-  const area = quadArea(quad);
-  if (bestSize / area < 0.8 || area > n * 0.97) return null; // not a clean four-sided shape
+    // Corners: extreme points along the diagonals (upright receipts) or the axes (tilted ones), whichever is bigger.
+    const ext = { a: [Infinity], b: [-Infinity], c: [-Infinity], d: [Infinity], t: [Infinity], r: [-Infinity], bt: [-Infinity], l: [Infinity] };
+    let inSum = 0, outSum = 0;
+    const rowMin = new Int32Array(h).fill(w), rowMax = new Int32Array(h).fill(-1);
+    for (let i = 0; i < n; i++) {
+      if (label[i] !== bestId) { outSum += lum[i]; continue; }
+      inSum += lum[i];
+      const x = i % w, y = (i / w) | 0, pt = [x + 0.5, y + 0.5];
+      if (x < rowMin[y]) rowMin[y] = x;
+      if (x > rowMax[y]) rowMax[y] = x;
+      if (x + y < ext.a[0]) ext.a = [x + y, pt];
+      if (x - y > ext.b[0]) ext.b = [x - y, pt];
+      if (x + y > ext.c[0]) ext.c = [x + y, pt];
+      if (x - y < ext.d[0]) ext.d = [x - y, pt];
+      if (y < ext.t[0]) ext.t = [y, pt];
+      if (x > ext.r[0]) ext.r = [x, pt];
+      if (y > ext.bt[0]) ext.bt = [y, pt];
+      if (x < ext.l[0]) ext.l = [x, pt];
+    }
+    if (inSum / bestSize - outSum / (n - bestSize) < 25) return null; // receipt doesn't stand out from the background
+    const diag = [ext.a[1], ext.b[1], ext.c[1], ext.d[1]], axes = [ext.t[1], ext.r[1], ext.bt[1], ext.l[1]];
+    let quad = quadArea(diag) >= quadArea(axes) ? diag : axes;
+    let filled = 0; // the patch's area with the holes left by printing filled in
+    for (let y = 0; y < h; y++) if (rowMax[y] >= 0) filled += rowMax[y] - rowMin[y] + 1;
+    if (filled / quadArea(quad) < 0.8) return null; // not a four-sided shape
 
-  // Order clockwise from the top-left, push out slightly so no edge is cut, and scale up to the photo.
-  const cx = quad.reduce((a, p) => a + p[0], 0) / 4, cy = quad.reduce((a, p) => a + p[1], 0) / 4;
-  quad.sort((p, q) => Math.atan2(p[1] - cy, p[0] - cx) - Math.atan2(q[1] - cy, q[0] - cx));
-  const start = quad.reduce((bi, p, i) => (p[0] + p[1] < quad[bi][0] + quad[bi][1] ? i : bi), 0);
-  quad = [...quad.slice(start), ...quad.slice(0, start)];
-  return quad.map(([x, y]) => [
-    Math.min(src.width, Math.max(0, (cx + (x - cx) * 1.03) / scale)),
-    Math.min(src.height, Math.max(0, (cy + (y - cy) * 1.03) / scale)),
-  ]);
+    // Order clockwise from the top-left.
+    const cx = quad.reduce((a, p) => a + p[0], 0) / 4, cy = quad.reduce((a, p) => a + p[1], 0) / 4;
+    quad.sort((p, q) => Math.atan2(p[1] - cy, p[0] - cx) - Math.atan2(q[1] - cy, q[0] - cx));
+    const start = quad.reduce((bi, p, i) => (p[0] + p[1] < quad[bi][0] + quad[bi][1] ? i : bi), 0);
+    quad = [...quad.slice(start), ...quad.slice(0, start)];
+
+    // The paper may run off the photo (a full-page invoice). Every side that's inside the photo must be a
+    // clear paper edge: brighter just inside than just outside. Light and shadow on a pale counter isn't.
+    const at = (x, y) => lum[Math.min(h - 1, Math.max(0, Math.round(y))) * w + Math.min(w - 1, Math.max(0, Math.round(x)))];
+    const onBorder = ([x, y]) => [x < 3, x > w - 3, y < 3, y > h - 3];
+    let realSides = 0;
+    for (let i = 0; i < 4; i++) {
+      const p = quad[i], q = quad[(i + 1) % 4], bp = onBorder(p), bq = onBorder(q);
+      if (bp.some((b, k) => b && bq[k])) continue; // this side is the photo's own edge
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+      let nx = (q[1] - p[1]) / len, ny = -(q[0] - p[0]) / len; // normal, turned to point away from the middle
+      const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+      if (nx * (mx - cx) + ny * (my - cy) < 0) { nx = -nx; ny = -ny; }
+      const diffs = [];
+      for (let t = 0.15; t <= 0.85; t += 0.05) {
+        const x = p[0] + (q[0] - p[0]) * t, y = p[1] + (q[1] - p[1]) * t;
+        diffs.push(at(x - nx * 3, y - ny * 3) - at(x + nx * 3, y + ny * 3));
+      }
+      diffs.sort((a, b) => a - b);
+      if (diffs[diffs.length >> 1] < 20) return null; // soft or missing edge: not sure it's paper
+      realSides++;
+    }
+    if (!realSides) return null; // the paper fills the photo: nothing to cut away
+
+    // Push out by under a pixel so the paper's edge isn't cut, without bringing back the table.
+    return quad.map(([x, y]) => {
+      const d = Math.hypot(x - cx, y - cy) || 1, k = (d + 0.5) / d;
+      return [Math.max(0, cx + (x - cx) * k), Math.max(0, cy + (y - cy) * k)];
+    });
+  }
 }
 // Grow (or shrink) the light areas of a mask by r pixels.
 function morph(m, w, h, r, grow) {
