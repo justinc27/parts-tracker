@@ -1,6 +1,6 @@
 {
-  "name": "Parts Tracker",
-  "short_name": "Parts",
+  "name": "Receipt Tracker",
+  "short_name": "Receipts",
   "description": "Scan part receipts and track what you spend and where.",
   "start_url": "./",
   "scope": "./",

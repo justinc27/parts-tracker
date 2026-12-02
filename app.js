@@ -1,10 +1,10 @@
-// Parts Tracker — receipt scanning + spend tracking.
+// Receipt Tracker — receipt scanning + spend tracking.
 // Runs two ways from the same code:
 //  - Installed web app (GitHub Pages): receipts in IndexedDB on this device.
 //  - claude.ai artifact (built by build-artifact.mjs): receipts in the artifact's private per-person
 //    store (synced across the owner's devices), photos as artifact assets, scanning through Claude.
 const IN_ARTIFACT = typeof window.claude?.use === "function";
-const cap = { sample: null, assets: null, downloads: null }; // artifact capabilities that resolved
+const cap = { sample: null, assets: null, downloads: null, desktop: null }; // artifact capabilities that resolved
 let cloud = null; // { col, cache } when receipts live in the artifact store
 
 // ---------- Local storage (IndexedDB) ----------
@@ -42,9 +42,10 @@ function setStoreNote(msg) {
   el.textContent = msg || "";
 }
 async function initArtifact() {
-  const names = ["db", "user", "sample", "assets", "downloads"];
-  const [db, user, sample, assets, downloads] = await Promise.all(names.map((n) => window.claude.use(n).catch(() => null)));
-  Object.assign(cap, { sample, assets, downloads });
+  const names = ["db", "user", "sample", "assets", "downloads", "desktop"];
+  const [db, user, sample, assets, downloads, desktop] = await Promise.all(names.map((n) => window.claude.use(n).catch(() => null)));
+  Object.assign(cap, { sample, assets, downloads, desktop });
+  syncDesktopCard();
   const uid = db && user ? await user.id() : null;
   if (!db || !uid) { setStoreNote("Sign in to Claude to keep receipts in your account. For now they're saved in this browser only."); return; }
   const col = db.collection("data/users/" + uid);
@@ -1091,7 +1092,29 @@ async function readWithClaudeHere(blob, say = setStatus) {
 }
 
 // ---------- Settings ----------
+// Desktop app: inside the Claude desktop app, the artifact can be installed as its own app (window + icon).
+// Only the install button is used; the app asks for no access to the computer's files.
+async function syncDesktopCard() {
+  const state = await cap.desktop?.install?.state().catch(() => "unavailable") ?? "unavailable";
+  $("desktopCard").hidden = state === "unavailable";
+  $("installBtn").hidden = state !== "available";
+  $("desktopNote").textContent = state === "installed"
+    ? "Installed on this computer. Open it from your Dock, Start menu or Applications like any other app."
+    : "Install this app on this computer so it opens in its own window, with its own icon. Your receipts stay the same.";
+}
+$("installBtn").addEventListener("click", async () => {
+  try {
+    const result = await cap.desktop.install.request();
+    if (result === "failed" || result === "unavailable") toast("Couldn't install the app here. Try Install as app from the app's menu.");
+  } catch (err) {
+    console.error(err);
+    toast("Couldn't install the app here. Try Install as app from the app's menu.");
+  }
+  syncDesktopCard();
+});
+
 function loadKeyUI() {
+  syncDesktopCard();
   if (IN_ARTIFACT) return;
   const k = savedKey();
   $("apiKey").value = "";

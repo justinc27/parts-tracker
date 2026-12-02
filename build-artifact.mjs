@@ -1,6 +1,6 @@
-// Builds the claude.ai artifact version of Parts Tracker: one self-contained page
+// Builds the claude.ai artifact version of Receipt Tracker: one self-contained page
 // (styles and script inlined) at dist/parts-tracker.html. Run: node build-artifact.mjs
-// Publish that file to the Parts Tracker artifact (see CLAUDE.md for the URL and capabilities).
+// Publish that file to the Receipt Tracker artifact (see CLAUDE.md for the URL and capabilities).
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,8 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 `;
 
 // The artifact publisher wraps this in <!doctype html><html><head>…<body>, so no wrapper tags here.
-const out = `<title>Parts Tracker</title>
+const title = html.match(/<title>([^<]*)<\/title>/)?.[1] ?? "Receipt Tracker";
+const out = `<title>${title}</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <style>
 ${css}

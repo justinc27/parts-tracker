@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Parts Tracker</title>
+  <title>Receipt Tracker</title>
   <meta name="theme-color" content="#1f2937" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Parts" />
+  <meta name="apple-mobile-web-app-title" content="Receipts" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
@@ -15,7 +15,7 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>Parts Tracker</h1>
+    <h1>Receipt Tracker</h1>
     <button id="settingsBtn" class="icon-btn" aria-label="Settings">⚙</button>
   </header>
 
@@ -171,6 +171,11 @@
           <button id="clearKeyBtn" class="secondary">Remove key</button>
         </div>
         <p id="keyStatus" class="muted"></p>
+      </div>
+      <div class="card" id="desktopCard" hidden>
+        <h2>Desktop app</h2>
+        <p class="muted" id="desktopNote"></p>
+        <button type="button" id="installBtn" class="primary full" hidden>🖥️ Install on this computer</button>
       </div>
       <div class="card">
         <h2>Data</h2>

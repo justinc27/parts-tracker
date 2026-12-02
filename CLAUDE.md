@@ -1,4 +1,4 @@
-# Parts Tracker
+# Receipt Tracker (repo: parts-tracker)
 
 Installable web app (PWA) for tracking money spent on vehicle/equipment parts. The owner uses it on an iPhone
 (installed from Safari via "Add to Home Screen") and is not a programmer, so explain changes in plain language.
@@ -57,6 +57,15 @@ The same code runs in two places:
   CSV import strips the BOM, so the zip's spreadsheet can be imported back.
 - Store names: `COMMON_SUPPLIERS` drives the autofill dropdown and `canonicalStore()` corrects names to their
   proper spelling/capitalization (e.g. "autozone #12" → "AutoZone"). Add suppliers to that list when asked.
+- Name: the app is called **Receipt Tracker** (renamed from Parts Tracker in December 2026). The name lives in
+  `index.html` (`<title>`, `<h1>`; `build-artifact.mjs` reads the title from there) and `manifest.webmanifest`;
+  the iPhone home-screen label is "Receipts" (`apple-mobile-web-app-title`). Internal names (repo, IndexedDB
+  `parts-tracker`, cache `parts-tracker-vN`, `dist/parts-tracker.html`) stay as they are: renaming the
+  IndexedDB database would lose receipts saved in the web app.
+- Desktop app: the artifact declares `desktop` so it can be installed from the Claude desktop app (Mac/Windows)
+  as its own app. Settings shows a "Desktop app" card with an Install button (`syncDesktopCard`, using only
+  `desktop.install`); it's hidden in browsers and on phones. No desktop permissions are used, so there's no
+  `claude-artifacts-manifest` tag.
 - Dates: always use the local date (`todayISO()`), never `toISOString()` directly; that caused a UTC off-by-one bug.
 
 ## Shipping a change
@@ -67,7 +76,7 @@ The same code runs in two places:
    viewport (375×812). Check the browser console for errors. (Locally the app runs in web-app mode.)
 3. **Update the artifact:** run `node build-artifact.mjs`, then republish `dist/parts-tracker.html` to
    https://claude.ai/artifact/67nMo5j9CpUy1ht2j9buP1 with the Artifact tool (pass that `url`; read it first).
-   Keep its capabilities: `{"db": {}, "user": {}, "sample": {"images": true}, "assets": {}, "downloads": true}`
+   Keep its capabilities: `{"db": {}, "user": {}, "sample": {"images": true}, "assets": {}, "downloads": true, "desktop": {}}`
    (omitting `capabilities` on a republish keeps them). Artifacts only allow scripts from a few CDNs and no
    other network requests, so keep the artifact path free of new external loads.
 4. Anything merged or pushed to `main` goes live on GitHub Pages within about a minute. For larger changes,
