@@ -1,8 +1,8 @@
 // Receipt Tracker — receipt scanning + spend tracking.
 // Runs two ways from the same code:
 //  - Installed web app (GitHub Pages): receipts in IndexedDB on this device.
-//  - claude.ai artifact (built by build-artifact.mjs): receipts in the artifact's private per-person
-//    store (synced across the owner's devices), photos as artifact assets, scanning through Claude.
+//  - claude.ai artifact (built by build-artifact.mjs): one receipt list shared by everyone the artifact is
+//    shared with as Editor (synced live), photos as artifact assets, scanning through Claude.
 const IN_ARTIFACT = typeof window.claude?.use === "function";
 const cap = { sample: null, assets: null, downloads: null, desktop: null }; // artifact capabilities that resolved
 let cloud = null; // { col, cache } when receipts live in the artifact store
@@ -34,7 +34,10 @@ const idbPut = (r) => tx("readwrite", (s) => s.put(r));
 const idbDelete = (id) => tx("readwrite", (s) => s.delete(id));
 
 // ---------- Artifact store ----------
-// Each person's receipts are private documents under data/users/<their id>/r_<receipt id>.
+// Receipts are one shared list for everyone the artifact is shared with as Editor: documents receipts/r_<id>,
+// each with `addedBy` (that person's user id). Before sharing, each person's receipts were private, under
+// data/users/<their id>/r_<id>; those are copied into the shared list once per person (moveOldReceipts) and
+// the private copies are left in place as a backup.
 function setStoreNote(msg) {
   const el = document.getElementById("storeNote");
   if (!el) return;
@@ -48,8 +51,9 @@ async function initArtifact() {
   syncDesktopCard();
   const uid = db && user ? await user.id() : null;
   if (!db || !uid) { setStoreNote("Sign in to Claude to keep receipts in your account. For now they're saved in this browser only."); return; }
-  const col = db.collection("data/users/" + uid);
-  cloud = { col, cache: [] };
+  const col = db.collection("receipts");
+  cloud = { col, cache: [], uid, user };
+  await moveOldReceipts(db, uid);
   await new Promise((resolve) => {
     let first = true;
     const done = () => { if (first) { first = false; resolve(); } else refresh(); };
@@ -65,6 +69,51 @@ async function initArtifact() {
     });
   });
 }
+// Copy this person's private receipts (from before the list was shared) into the shared list, once.
+// Safe to run again: receipts already in the shared list are skipped, and it only marks itself done
+// after every copy succeeded.
+async function moveOldReceipts(db, uid) {
+  try {
+    const mine = db.collection("data/users/" + uid);
+    const meta = await mine.doc("meta").get();
+    if (meta.exists && meta.data()?.movedToShared) return;
+    const old = (await mine.get()).docs.filter((d) => d.id.startsWith("r_"));
+    if (old.length) setStoreNote(`Moving your ${old.length} receipt${old.length === 1 ? "" : "s"} into the shared list…`);
+    const shared = db.collection("receipts");
+    let moved = 0;
+    for (const d of old) {
+      const target = shared.doc(d.id);
+      if ((await target.get()).exists) continue;
+      const body = structuredClone(d.data());
+      await target.set({ ...body, addedBy: body.addedBy ?? uid });
+      moved++;
+    }
+    await mine.doc("meta").set({ movedToShared: true, moved, at: Date.now() });
+    setStoreNote("");
+  } catch (e) {
+    console.warn("Couldn't move older receipts into the shared list yet", e);
+    setStoreNote("");
+  }
+}
+
+// Who added each receipt, as names. Only ids are stored; names are looked up when showing the list.
+const names = new Map();
+async function resolveNames() {
+  const ids = [...new Set(receipts.map((r) => r.addedBy).filter(Boolean))];
+  if (!cloud?.user || !ids.length) return;
+  const ps = await cloud.user.profiles(ids).catch(() => null);
+  if (!ps) return;
+  let changed = false;
+  for (const id of ids) {
+    const name = id === cloud.uid ? "you" : (ps[id]?.name || "Someone");
+    if (names.get(id) !== name) { names.set(id, name); changed = true; }
+  }
+  if (changed) renderList();
+}
+// Show "added by" only once more than one person has added receipts.
+const severalPeople = () => new Set(receipts.map((r) => r.addedBy).filter(Boolean)).size > 1;
+const addedByText = (r) => (r.addedBy && severalPeople() ? `Added by ${names.get(r.addedBy) || "…"}` : "");
+
 const plain = (r) => JSON.parse(JSON.stringify(r)); // db documents must be plain JSON
 
 // Storage used by the rest of the app, whichever place receipts live.
@@ -248,6 +297,7 @@ function receiptRow(r, withStore = true) {
         <div class="store">${title}${badges}</div>
         ${sub ? `<div class="sub">${sub}</div>` : ""}
         ${r.partNumber ? `<div class="sub">#${esc(r.partNumber)}</div>` : ""}
+        ${addedByText(r) ? `<div class="sub by">${esc(addedByText(r))}</div>` : ""}
       </div>
       <div class="amt">${money(n)}${n !== r.total ? `<s>${money(r.total)}</s>` : ""}</div>
     </div>`;
@@ -320,6 +370,7 @@ async function refresh() {
   renderDashboard();
   renderList();
   fillDatalists();
+  resolveNames();
 }
 
 // ---------- Editor ----------
@@ -327,6 +378,8 @@ function openEditor(r) {
   editing = r;
   pendingPhoto = null;
   $("editTitle").textContent = r ? "Edit receipt" : "Add receipt";
+  $("editBy").textContent = r ? addedByText(r) : "";
+  $("editBy").hidden = !$("editBy").textContent;
   syncBatchBar();
   $("fStore").value = r?.store ?? "";
   $("fTotal").value = r ? r.total.toFixed(2) : "";
@@ -436,6 +489,7 @@ $("editForm").addEventListener("submit", async (e) => {
     image: editing?.image ?? null,
     imageId: editing?.imageId ?? null,
     returns: editing ? returnsOf(editing) : [],
+    addedBy: editing ? editing.addedBy ?? null : cloud?.uid ?? null,
   };
   if (r.coreCharge > r.total) return toast("The core charge can't be more than the receipt total.");
   saving = true;
@@ -1344,7 +1398,7 @@ $("importInput").addEventListener("change", async (e) => {
     if (partsRefunded > 0) returns.push({ id: crypto.randomUUID(), type: "part", amount: partsRefunded, date, note: "Part returned" });
     if (coreCharge > 0 && coreDate) returns.push({ id: crypto.randomUUID(), type: "core", amount: coreCharge, date: coreDate, note: "Core returned" });
     await putReceipt({
-      id: crypto.randomUUID(), created: Date.now(), image: null,
+      id: crypto.randomUUID(), created: Date.now(), image: null, addedBy: cloud?.uid ?? null,
       date, store: canonicalStore(normStore(row[idx.store])), total, coreCharge, returns,
       parts: row[idx.parts] ?? "", partNumber: (row[idx.partNumber] ?? "").toUpperCase(), vehicle: row[idx.vehicle] ?? "", notes: row[idx.notes] ?? "",
     });
@@ -1367,7 +1421,7 @@ async function fixStoreNames() {
     // Artifact: no API key or offline install; receipts live in the Claude account.
     $("keyCard").hidden = true;
     $("artifactNote").hidden = false;
-    $("dataNote").textContent = "Your receipts are saved to your Claude account in this artifact, so they show up wherever you open it. Export a CSV backup now and then.";
+    $("dataNote").textContent = "Receipts are saved in this app's shared list: everyone you've shared it with as Editor sees and can add to the same receipts, wherever they open it. Download everything now and then as a backup.";
     setStoreNote("Loading your receipts…");
     await refresh(); // draw the empty page while the store answers
     await initArtifact();

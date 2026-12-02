@@ -20,15 +20,20 @@ The same code runs in two places:
   - `styles.css`: light/dark theme via CSS variables.
   - `sw.js`: service worker for offline use. `manifest.webmanifest` + `icons/`: install metadata.
 - **Where receipts are stored:**
-  - Artifact: the artifact's `db`, private per person, at `data/users/<user id>/r_<receipt id>` (synced across
-    the owner's devices, live via `onSnapshot`). Photos are artifact assets (`imageId`, shown at `/_blob/<id>`);
+  - Artifact: one **shared** list in the artifact's `db` at `receipts/r_<receipt id>`, seen and edited by everyone
+    the artifact is shared with as Editor (live via `onSnapshot`). Each receipt has `addedBy` (the adder's
+    `user.id()`); names are looked up with `user.profiles()` when shown (`resolveNames`), never stored, and
+    "Added by …" appears only once more than one person has added receipts. Before sharing (until December
+    2026) receipts were private at `data/users/<user id>/r_<id>`: `moveOldReceipts` copies them into the shared
+    list once per person (marked by `data/users/<id>/meta.movedToShared`) and keeps the private copies as a
+    backup. Default db rules (Editors and Contributors write; the second person is shared as Editor). Photos are artifact assets (`imageId`, shown at `/_blob/<id>`);
     if upload isn't possible a small JPEG data URL goes in `image` (documents must stay under 256 KiB).
   - Web app: IndexedDB in the browser (`parts-tracker` DB, `receipts` store), photo as a data URL in `image`.
   - Both go through `getAll` / `putReceipt` / `deleteReceipt` in app.js. Never change the stored shape in a way
     that breaks existing receipts: add fields with defaults and read old records defensively
     (see `returnsOf`, `refunded`, `net`, `imgSrc`).
 - Receipt fields: `id, created, store, total, date (YYYY-MM-DD, local), parts, partNumber, coreCharge, vehicle,
-  notes, image, imageId, returns[]` where each return is `{id, date, amount, type: "part"|"core", note}`.
+  notes, image, imageId, addedBy, returns[]` where each return is `{id, date, amount, type: "part"|"core", note}`.
 - Artifacts can't show `alert`/`confirm`/`prompt`: use the page's own `confirmBox()` and `toast()`.
   Spend shown everywhere is the **net** amount (`total − refunds`), counted in the purchase month.
 - Scanning: in the artifact, `readWithClaudeHere` uses the artifact `sample` capability (Claude on the viewer's
@@ -110,7 +115,9 @@ The owner decided to **keep Claude for reading receipts** and to revisit this as
 ## Two users and the work computer (planning, December 2026)
 
 The owner wants two users (the owner and one other person) on iPhones, plus viewing everything and downloading
-the receipt photos and information from a work computer. Nothing for this is built yet.
+the receipt photos and information from a work computer. **Chosen (December 2026): the second person gets their
+own Claude account and the owner shares the artifact with them as Editor; the receipt list is shared** (see
+"Where receipts are stored"). The work computer runs the artifact installed from the Claude desktop app.
 
 - The second person has no Claude account. They can't use the claude.ai artifact without one, and sharing the
   owner's Claude login is against Claude's terms (one account per person), so don't suggest it.
