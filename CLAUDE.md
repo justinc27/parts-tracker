@@ -80,3 +80,36 @@ The owner decided to **keep Claude for reading receipts** and to revisit this as
   - The App Store will need a privacy notice if photos are sent to Anthropic.
 - Also discussed, not built: an iPhone Shortcut using Apple's Live Text to send receipt text to the web app,
   and a shared (team-wide) receipt list in the artifact. Build either only if the owner asks.
+
+## Two users and the work computer (planning, December 2026)
+
+The owner wants two users (the owner and one other person) on iPhones, plus viewing everything and downloading
+the receipt photos and information from a work computer. Nothing for this is built yet.
+
+- The second person has no Claude account. They can't use the claude.ai artifact without one, and sharing the
+  owner's Claude login is against Claude's terms (one account per person), so don't suggest it.
+- Options discussed:
+  - **They send the owner photos** (e.g. a shared iCloud album) and the owner adds them in the artifact.
+    Free. Offered to make it quicker: **batch import** (pick many photos, Claude reads each, review and save).
+  - **A Claude account for them** (try free first; paid or a Team plan if limits bite), then share the artifact
+    as Editor (only editors can upload photo assets) and switch receipts from per-person to one shared list,
+    showing who added each receipt and moving the owner's existing receipts over.
+  - **Web app + Supabase** with two email logins; scanning via the free reader or Claude through an API key
+    kept on a Supabase Edge Function. This is the likely home for a future real app.
+- Offered, awaiting the owner's go-ahead: a **"Download everything"** button (zip of a CSV plus every photo, named
+  by date and store), useful on the work computer and for moving data out of claude.ai later.
+
+## Getting a native iOS app onto the two iPhones (without the App Store)
+
+The App Store isn't required. If the owner builds a native app:
+
+- **Keep the web app instead:** Safari's "Add to Home Screen" already installs it on both phones, with no Apple
+  fees or review. A native app is only worth it for things like Apple's document scanner / Live Text.
+- **Free Apple account + Xcode on a Mac:** installs work for only 7 days; fine for testing, not daily use.
+- **Apple Developer Program** (about $99/year; check Apple's current price):
+  - **TestFlight (recommended for two people):** invite the other person by email; updates arrive
+    automatically. Each build lasts 90 days. Internal testers don't need App Review.
+  - **Ad Hoc:** register both iPhones; installs last up to a year; a new phone means a new build.
+  - **Unlisted App Store app** (reviewed, link-only) or **private business distribution** (Apple Business
+    Manager) are more official options, mostly for bigger teams.
+- Building needs a Mac with Xcode, or an online build service.
