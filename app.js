@@ -138,9 +138,10 @@ function show(view) {
   document.querySelectorAll(".tab[data-view]").forEach((t) => t.classList.toggle("active", t.dataset.view === view));
   window.scrollTo(0, 0);
 }
-document.querySelectorAll(".tab[data-view]").forEach((t) => t.addEventListener("click", () => show(t.dataset.view)));
-$("addBtn").addEventListener("click", () => openEditor(null));
-$("settingsBtn").addEventListener("click", () => { loadKeyUI(); show("settings"); });
+// Leaving the editor in the middle of a batch import asks first (see leaveBatch).
+document.querySelectorAll(".tab[data-view]").forEach((t) => t.addEventListener("click", async () => { if (await leaveBatch()) show(t.dataset.view); }));
+$("addBtn").addEventListener("click", async () => { if (await leaveBatch()) openEditor(null); });
+$("settingsBtn").addEventListener("click", async () => { if (await leaveBatch()) { loadKeyUI(); show("settings"); } });
 
 // ---------- Dashboard ----------
 function inRange(r, range) {
@@ -265,6 +266,7 @@ function openEditor(r) {
   editing = r;
   pendingPhoto = null;
   $("editTitle").textContent = r ? "Edit receipt" : "Add receipt";
+  syncBatchBar();
   $("fStore").value = r?.store ?? "";
   $("fTotal").value = r ? r.total.toFixed(2) : "";
   $("fDate").value = r?.date ?? todayISO();
@@ -344,7 +346,10 @@ $("returnBtn").addEventListener("click", async () => {
   editing = receipts.find((x) => x.id === r.id);
   renderReturns();
 });
-$("cancelBtn").addEventListener("click", () => show(editing ? "list" : "dashboard"));
+$("cancelBtn").addEventListener("click", async () => {
+  if (batch) return leaveBatch();
+  show(editing ? "list" : "dashboard");
+});
 $("deleteBtn").addEventListener("click", async () => {
   if (!editing || !(await confirmBox(`Delete the ${editing.store} receipt for ${money(editing.total)}? This can't be undone.`, "Delete", true))) return;
   await deleteReceipt(editing.id);
@@ -372,10 +377,8 @@ $("editForm").addEventListener("submit", async (e) => {
     returns: editing ? returnsOf(editing) : [],
   };
   if (r.coreCharge > r.total) return toast("The core charge can't be more than the receipt total.");
-  const saveBtn = $("editForm").querySelector('button[type="submit"]');
   saving = true;
-  saveBtn.disabled = true;
-  saveBtn.textContent = "Saving…";
+  syncSaveBtn();
   try {
     if (pendingPhoto) await attachPhoto(r, pendingPhoto);
     // Known suppliers get their proper name; otherwise match the casing of a store you've used before
@@ -386,14 +389,14 @@ $("editForm").addEventListener("submit", async (e) => {
     await putReceipt(r);
     pendingPhoto = null;
     await refresh();
-    show("dashboard");
+    if (batch) { batch.saved++; nextBatchItem(); }
+    else show("dashboard");
   } catch (err) {
     console.error(err);
     toast("Couldn't save the receipt. Try again.");
   } finally {
     saving = false;
-    saveBtn.disabled = false;
-    saveBtn.textContent = "Save";
+    syncSaveBtn();
   }
 });
 
@@ -698,22 +701,48 @@ function warpQuad(src, quad, maxSide = 1800) {
   octx.putImageData(od, 0, 0);
   return out;
 }
-// (Re)build the saved copies of a new photo from its cut-out (or the whole photo when there's no cut-out).
-async function buildPhoto(p) {
+// A new photo, ready to save: { file, source (the photo, max 2000 px; dropped to save memory and redrawn
+// from `file` when needed), quad (the receipt's corners or null), paper (the cut-out), display, thumb, blob }.
+async function preparePhoto(file) {
+  const p = { file, quad: null };
+  await ensureSource(p);
+  try { p.quad = findReceipt(p.source); } catch (e) { console.warn("Couldn't find the receipt edges", e); }
+  await makeCopies(p);
+  return p;
+}
+async function ensureSource(p) {
+  if (p.source) return;
+  const img = await loadImage(p.file);
+  p.source = resizeCanvas(img, 2000);
+  URL.revokeObjectURL(img.src);
+}
+// (Re)build the saved copies from the cut-out (or the whole photo when there's no cut-out).
+async function makeCopies(p) {
+  await ensureSource(p);
   p.paper = p.quad ? warpQuad(p.source, p.quad) : p.source;
   const big = resizeCanvas(p.paper, 1000);
   Object.assign(p, { display: big.toDataURL("image/jpeg", 0.75), thumb: resize(p.paper, 600, 0.6), blob: await toBlob(big, 0.8) });
+}
+function showPhoto(p) {
   $("preview").src = p.display;
   $("preview").hidden = false;
   $("cropBtn").hidden = false;
   $("cropBtn").textContent = p.quad ? "✂️ Adjust crop" : "✂️ Crop to receipt";
 }
+// Read the receipt's details from its cut-out. `say` shows progress (or nothing, for photos read in the background).
+async function readReceipt(paper, say = setStatus) {
+  if (IN_ARTIFACT) return readWithClaudeHere(await toBlob(resizeCanvas(paper, 1800), 0.9), say);
+  const scanCopy = resize(paper, 1800, 0.9); // higher-res copy for reading
+  const key = savedKey();
+  return key ? readWithClaude(scanCopy, key, say) : readWithOCR(scanCopy, say);
+}
 
 // Crop screen: drag the four corners onto the receipt's edges.
 let crop = null;
-function openCropper() {
+async function openCropper() {
   const p = pendingPhoto;
   if (!p) return;
+  await ensureSource(p);
   $("cropper").hidden = false;
   const stage = $("cropStage"), cv = $("cropCanvas"), dpr = window.devicePixelRatio || 1;
   const s = Math.min((stage.clientWidth - 32) / p.source.width, (stage.clientHeight - 32) / p.source.height);
@@ -772,7 +801,11 @@ $("cropCanvas").addEventListener("pointerup", endDrag);
 $("cropCanvas").addEventListener("pointercancel", endDrag);
 async function closeCropper(quad) {
   $("cropper").hidden = true;
-  if (quad !== undefined && pendingPhoto) { pendingPhoto.quad = quad; await buildPhoto(pendingPhoto); }
+  if (quad !== undefined && pendingPhoto) {
+    pendingPhoto.quad = quad;
+    await makeCopies(pendingPhoto);
+    showPhoto(pendingPhoto);
+  }
   crop = null;
 }
 $("cropBtn").addEventListener("click", openCropper);
@@ -783,27 +816,96 @@ $("cropCancel").addEventListener("click", () => closeCropper());
 async function handlePhoto(file) {
   if (!file) return;
   try {
-    const img = await loadImage(file);
-    const source = resizeCanvas(img, 2000);
-    let quad = null;
-    try { quad = findReceipt(source); } catch (e) { console.warn("Couldn't find the receipt edges", e); }
-    pendingPhoto = { source, quad };
-    await buildPhoto(pendingPhoto);
-    const paper = pendingPhoto.paper; // Claude / OCR read just the receipt
-    let data;
-    if (IN_ARTIFACT) {
-      data = await readWithClaudeHere(await toBlob(resizeCanvas(paper, 1800), 0.9));
-    } else {
-      const scanCopy = resize(paper, 1800, 0.9); // higher-res copy for reading
-      const key = savedKey();
-      data = key ? await readWithClaude(scanCopy, key) : await readWithOCR(scanCopy);
-    }
-    applyExtracted(data);
+    pendingPhoto = await preparePhoto(file);
+    showPhoto(pendingPhoto);
+    applyExtracted(await readReceipt(pendingPhoto.paper)); // Claude / OCR read just the receipt
   } catch (err) {
     console.error(err);
     setStatus(`Couldn't read the receipt automatically (${err.message}). Fill in the fields below.`, true);
   }
 }
+
+// ---------- Batch import: pick several photos, then review and save them one by one ----------
+// Photos are cut out and read a couple ahead in the background while the current one is on screen.
+let batch = null; // { items: [{ file, photo, data, error, done }], index, saved, wake }
+const LOOKAHEAD = 2;
+
+function startBatch(files) {
+  batch = { items: files.map((file) => ({ file })), index: 0, saved: 0, wake: null };
+  runBatch(batch);
+  showBatchItem();
+}
+async function runBatch(b) {
+  for (let i = 0; i < b.items.length; i++) {
+    while (batch === b && i > b.index + LOOKAHEAD) await new Promise((res) => { b.wake = res; });
+    if (batch !== b) return; // stopped
+    const item = b.items[i];
+    if (i < b.index) { item.done = true; continue; } // already skipped past
+    try {
+      item.photo = await preparePhoto(item.file);
+      item.data = await readReceipt(item.photo.paper, () => {});
+    } catch (err) {
+      console.error(err);
+      item.error = err.message;
+    }
+    if (item.photo) { item.photo.source = item.photo.paper = null; } // free memory; redrawn if the crop is adjusted
+    item.done = true;
+    if (batch === b && b.index === i) fillBatchItem(item);
+  }
+}
+function showBatchItem() {
+  const b = batch, item = b.items[b.index];
+  openEditor(null);
+  if (item.done) fillBatchItem(item);
+  else setStatus(`Reading receipt ${b.index + 1} of ${b.items.length}…`);
+  syncSaveBtn();
+}
+function fillBatchItem(item) {
+  if (item.photo) { pendingPhoto = item.photo; showPhoto(item.photo); }
+  if (item.data) applyExtracted(item.data);
+  else setStatus(`Couldn't read this receipt automatically (${item.error || "no details found"}). Fill in the fields below.`, true);
+  syncSaveBtn();
+}
+function nextBatchItem() {
+  const b = batch;
+  b.items[b.index].photo = null;
+  b.index++;
+  b.wake?.();
+  if (b.index >= b.items.length) return finishBatch();
+  showBatchItem();
+}
+function finishBatch() {
+  const b = batch;
+  batch = null;
+  b.wake?.();
+  syncBatchBar();
+  syncSaveBtn();
+  pendingPhoto = null;
+  toast(`Saved ${b.saved} of ${b.items.length} receipt${b.items.length === 1 ? "" : "s"}.`);
+  show(b.saved ? "list" : "dashboard");
+}
+// Before leaving the editor mid-batch, check the remaining photos can be dropped.
+async function leaveBatch() {
+  if (!batch) return true;
+  const left = batch.items.length - batch.index;
+  if (!(await confirmBox(`Stop adding receipts? The ${left} photo${left === 1 ? "" : "s"} not yet saved will be skipped.`, "Stop", true))) return false;
+  finishBatch();
+  return true;
+}
+function syncBatchBar() {
+  const b = batch;
+  $("batchBar").hidden = !b;
+  $("captureRow").hidden = !!b;
+  if (b) $("batchLabel").textContent = `Receipt ${b.index + 1} of ${b.items.length}`;
+}
+function syncSaveBtn() {
+  const btn = $("editForm").querySelector('button[type="submit"]');
+  const waiting = batch && !batch.items[batch.index]?.done;
+  btn.disabled = saving || !!waiting;
+  btn.textContent = saving ? "Saving…" : batch && batch.index < batch.items.length - 1 ? "Save & next" : "Save";
+}
+$("batchSkip").addEventListener("click", () => batch && nextBatchItem());
+$("batchStop").addEventListener("click", leaveBatch);
 
 // Keep the new photo with the receipt: an artifact asset when possible, else a small inline copy.
 async function attachPhoto(r, photo) {
@@ -823,7 +925,12 @@ async function attachPhoto(r, photo) {
   r.image = cloud ? photo.thumb : photo.display; // keep artifact documents well under their size limit
 }
 $("cameraInput").addEventListener("change", (e) => { handlePhoto(e.target.files[0]); e.target.value = ""; });
-$("fileInput").addEventListener("change", (e) => { handlePhoto(e.target.files[0]); e.target.value = ""; });
+$("fileInput").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (files.length > 1) startBatch(files);
+  else handlePhoto(files[0]);
+});
 
 function applyExtracted(d) {
   const filled = [];
@@ -854,8 +961,8 @@ const KNOWN_STORES = [
   ["tractor supply", "Tractor Supply"], ["fleet farm", "Fleet Farm"], ["costco", "Costco"], ["target", "Target"],
 ];
 let tesseractLoad;
-async function readWithOCR(dataUrl) {
-  setStatus("Loading text reader…");
+async function readWithOCR(dataUrl, say = setStatus) {
+  say("Loading text reader…");
   tesseractLoad ??= new Promise((resolve, reject) => {
     const s = document.createElement("script");
     s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
@@ -864,9 +971,9 @@ async function readWithOCR(dataUrl) {
     document.head.appendChild(s);
   });
   const Tesseract = await tesseractLoad;
-  setStatus("Reading receipt…");
+  say("Reading receipt…");
   const { data } = await Tesseract.recognize(dataUrl, "eng", {
-    logger: (m) => m.status === "recognizing text" && setStatus(`Reading receipt… ${Math.round(m.progress * 100)}%`),
+    logger: (m) => m.status === "recognizing text" && say(`Reading receipt… ${Math.round(m.progress * 100)}%`),
   });
   return parseReceiptText(data.text);
 }
@@ -932,8 +1039,8 @@ const RECEIPT_SCHEMA = {
   additionalProperties: false,
 };
 let anthropicLoad;
-async function readWithClaude(dataUrl, apiKey) {
-  setStatus("Reading receipt with Claude…");
+async function readWithClaude(dataUrl, apiKey, say = setStatus) {
+  say("Reading receipt with Claude…");
   anthropicLoad ??= import("https://esm.sh/@anthropic-ai/sdk");
   const { default: Anthropic } = await anthropicLoad;
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
@@ -967,9 +1074,9 @@ const SAMPLE_ERRORS = {
   refused: "Claude couldn't read this photo",
   invalid_json: "Claude's answer was unclear, try again",
 };
-async function readWithClaudeHere(blob) {
+async function readWithClaudeHere(blob, say = setStatus) {
   if (!cap.sample) throw new Error("reading receipts isn't available here");
-  setStatus("Reading receipt with Claude… (the first time, Claude asks to allow this)");
+  say("Reading receipt with Claude… (the first time, Claude asks to allow this)");
   const fields = Object.entries(RECEIPT_SCHEMA.properties).map(([k, v]) => `- ${k}: ${v.description}`).join("\n");
   try {
     return await cap.sample.json(
@@ -1007,19 +1114,123 @@ const csvRow = (r) => ({
   partsRefunded: round2(returnsOf(r).filter((x) => x.type === "part").reduce((a, x) => a + x.amount, 0)) || "",
   net: net(r),
 });
-$("exportBtn").addEventListener("click", async () => {
-  const rows = [COLS.join(","), ...[...receipts].sort((a, b) => a.date.localeCompare(b.date)).map((r) => { const x = csvRow(r); return COLS.map((c) => csvCell(x[c])).join(","); })];
-  const csv = rows.join("\n"), filename = `parts-receipts-${todayISO()}.csv`;
+const byDate = () => [...receipts].sort((a, b) => a.date.localeCompare(b.date) || a.created - b.created);
+const csvText = (rows, cols) => [cols.join(","), ...rows.map((x) => cols.map((c) => csvCell(x[c])).join(","))].join("\n");
+
+// Hand a file to the viewer: the artifact's downloads capability, or a normal browser download.
+async function saveFile(filename, data, type) {
   if (IN_ARTIFACT) {
-    if (!cap.downloads) return toast("Saving files isn't available here. Open the artifact in a browser to export.");
-    try { await cap.downloads.save({ filename, data: csv }); }
-    catch (err) { if (err?.code !== "declined") toast(err?.code === "host_unavailable" ? "This app can't save files. Open the artifact in a browser to export." : "Couldn't save the file. Try again."); }
-    return;
+    if (!cap.downloads) { toast("Saving files isn't available here. Open the artifact in a browser to save it."); return false; }
+    try { await cap.downloads.save({ filename, data }); return true; }
+    catch (err) {
+      if (err?.code !== "declined") toast(err?.code === "host_unavailable" ? "This app can't save files. Open the artifact in a browser or on a computer to save it." : "Couldn't save the file. Try again.");
+      return false;
+    }
   }
-  const blob = new Blob([csv], { type: "text/csv" });
-  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: filename });
-  a.click();
+  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type }));
+  Object.assign(document.createElement("a"), { href: url, download: filename }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  return true;
+}
+$("exportBtn").addEventListener("click", () => {
+  saveFile(`parts-receipts-${todayISO()}.csv`, csvText(byDate().map(csvRow), COLS), "text/csv");
 });
+
+// ---------- Download everything: one zip with a spreadsheet and every receipt photo ----------
+const ZIP_COLS = [...COLS, "photo"];
+const fileSafe = (s) => String(s || "").replace(/[\\/:*?"<>|#%&{}$!'@+`=]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "receipt";
+
+// A receipt photo's bytes (all photos are saved as JPEG), or null if it can't be read.
+async function photoBytes(r) {
+  const src = imgSrc(r);
+  if (!src) return null;
+  if (src.startsWith("data:")) return Uint8Array.from(atob(src.split(",")[1]), (c) => c.charCodeAt(0));
+  try {
+    const res = await fetch(src);
+    if (res.ok) return new Uint8Array(await res.arrayBuffer());
+  } catch (e) { console.warn("Photo fetch failed, redrawing it instead", e); }
+  try { // fall back to drawing the image (same origin) and re-saving it
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const blob = await toBlob(resizeCanvas(img, 4000), 0.9);
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch (e) {
+    console.warn("Couldn't read the photo", e);
+    return null;
+  }
+}
+
+$("zipBtn").addEventListener("click", async () => {
+  const btn = $("zipBtn"), label = btn.textContent;
+  if (!receipts.length) return toast("There are no receipts to download yet.");
+  btn.disabled = true;
+  try {
+    const list = byDate(), files = [], rows = [], used = new Set();
+    let missing = 0;
+    for (const [i, r] of list.entries()) {
+      btn.textContent = `Gathering photos… ${i + 1} of ${list.length}`;
+      let photo = "";
+      const bytes = await photoBytes(r);
+      if (bytes) {
+        const base = `photos/${r.date} ${fileSafe(r.store)}`;
+        photo = `${base}.jpg`;
+        for (let n = 2; used.has(photo); n++) photo = `${base} (${n}).jpg`;
+        used.add(photo);
+        files.push({ name: photo, data: bytes });
+      } else if (imgSrc(r)) missing++;
+      rows.push({ ...csvRow(r), photo });
+    }
+    // The byte-order mark makes Excel read the spreadsheet as UTF-8 (store names with accents, "—", etc.).
+    files.unshift({ name: "receipts.csv", data: new TextEncoder().encode("﻿" + csvText(rows, ZIP_COLS)) });
+    btn.textContent = "Making the zip file…";
+    const saved = await saveFile(`parts-receipts-${todayISO()}.zip`, makeZip(files), "application/zip");
+    if (saved && missing) toast(`${missing} photo${missing === 1 ? "" : "s"} couldn't be included. The receipt details are all there.`);
+  } catch (err) {
+    console.error(err);
+    toast("Couldn't make the download. Try again.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+});
+
+// A plain (uncompressed) zip file. Photos are already compressed, so packing them again saves nothing.
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function makeZip(files) {
+  const enc = new TextEncoder(), parts = [], central = [], d = new Date();
+  const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), crc = crc32(f.data), size = f.data.length;
+    const local = new DataView(new ArrayBuffer(30));
+    // local header: signature, version, flags (bit 11 = UTF-8 names), method 0 (stored), time, date, crc, sizes, name length
+    [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x0800, 2], [8, 0, 2], [10, time, 2], [12, date, 2], [14, crc, 4], [18, size, 4], [22, size, 4], [26, name.length, 2], [28, 0, 2]]
+      .forEach(([at, v, n]) => (n === 4 ? local.setUint32(at, v, true) : local.setUint16(at, v, true)));
+    const cen = new DataView(new ArrayBuffer(46));
+    [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [10, 0, 2], [12, time, 2], [14, date, 2], [16, crc, 4], [20, size, 4], [24, size, 4],
+      [28, name.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, offset, 4]]
+      .forEach(([at, v, n]) => (n === 4 ? cen.setUint32(at, v, true) : cen.setUint16(at, v, true)));
+    parts.push(local, name, f.data);
+    central.push(cen, name);
+    offset += 30 + name.length + size;
+  }
+  const cenSize = central.reduce((a, x) => a + x.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, files.length, 2], [10, files.length, 2], [12, cenSize, 4], [16, offset, 4], [20, 0, 2]]
+    .forEach(([at, v, n]) => (n === 4 ? end.setUint32(at, v, true) : end.setUint16(at, v, true)));
+  return new Blob([...parts, ...central, end], { type: "application/zip" });
+}
 function parseCSV(text) {
   const rows = []; let row = [], cell = "", q = false;
   for (let i = 0; i < text.length; i++) {
@@ -1036,7 +1247,7 @@ function parseCSV(text) {
 $("importInput").addEventListener("change", async (e) => {
   const file = e.target.files[0]; e.target.value = "";
   if (!file) return;
-  const [header, ...rows] = parseCSV(await file.text());
+  const [header, ...rows] = parseCSV((await file.text()).replace(/^\ufeff/, ""));
   const idx = Object.fromEntries(COLS.map((c) => [c, header.indexOf(c)]));
   let n = 0;
   for (const row of rows) {

@@ -61,7 +61,9 @@
       <div class="card">
         <input id="search" type="search" placeholder="Search store, part, part #, notes…" />
         <div id="list"></div>
-        <button id="exportBtn" class="secondary full">Export CSV</button>
+        <button id="zipBtn" class="primary full">⬇️ Download everything</button>
+        <p class="muted small-note">One zip file with a spreadsheet of every receipt and all the receipt photos.</p>
+        <button id="exportBtn" class="secondary full">Export CSV only</button>
       </div>
     </section>
 
@@ -70,14 +72,20 @@
       <div class="card">
         <h2 id="editTitle">Add receipt</h2>
 
-        <div class="capture-row">
+        <div id="batchBar" class="batch-bar" hidden>
+          <span id="batchLabel" class="batch-label"></span>
+          <button type="button" id="batchSkip" class="secondary">Skip</button>
+          <button type="button" id="batchStop" class="secondary">Stop</button>
+        </div>
+
+        <div id="captureRow" class="capture-row">
           <label class="primary file-btn">
             📷 Take photo
             <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden />
           </label>
           <label class="secondary file-btn">
-            🖼 Choose image
-            <input id="fileInput" type="file" accept="image/*" hidden />
+            🖼 Choose images
+            <input id="fileInput" type="file" accept="image/*" multiple hidden />
           </label>
         </div>
 

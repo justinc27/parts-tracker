@@ -75,6 +75,13 @@ button, .file-btn { font: inherit; border-radius: 10px; padding: 11px 16px; bord
 .file-btn { color: var(--text); margin: 0; }
 .file-btn.primary { color: #fff; }
 .capture-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.capture-row[hidden] { display: none; }
+.batch-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 12px; border-radius: 10px;
+  background: var(--accent-soft); }
+.batch-bar[hidden] { display: none; }
+.batch-label { flex: 1; font-weight: 600; }
+.batch-bar button { padding: 8px 14px; font-size: .9rem; background: var(--card); }
+.small-note { font-size: .8rem; margin: 6px 0 0; text-align: center; }
 .actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
 
 .preview { width: 100%; max-height: 300px; object-fit: contain; border-radius: 10px; background: #000; margin-bottom: 8px; display: block; }

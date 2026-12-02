@@ -43,6 +43,18 @@ The same code runs in two places:
   shows only for a photo just taken. Test detection changes against real receipt photos, not only synthetic ones.
 - Saving: the `saving` flag keeps the Save button locked ("Saving…") until the receipt is stored. Before it,
   a second tap during the photo upload saved a duplicate.
+- Photo pipeline: `preparePhoto(file)` (cut-out + saved copies), `showPhoto`, `readReceipt(paper, say)`. `say`
+  shows reading progress; batch import passes a no-op so background reads don't overwrite the screen.
+- Batch import: picking several photos in "Choose images" starts a batch (`batch`, `runBatch`): photos are cut
+  out and read up to `LOOKAHEAD` ahead in the background, then shown one at a time with Save & next / Skip / Stop
+  (`syncSaveBtn` keeps Save disabled until the current photo is read). After reading, each photo's full-size
+  canvas is dropped to save memory; `ensureSource` redraws it from the file if the crop is adjusted. Leaving
+  the editor mid-batch asks first (`leaveBatch`).
+- Download everything (Receipts tab): `zipBtn` builds an uncompressed zip in the browser (`makeZip`, `crc32`)
+  with `receipts.csv` (UTF-8 with BOM for Excel; `photo` column = file name) and `photos/<date> <store>.jpg`.
+  Photos come from `photoBytes` (data URL, or fetching the artifact's `/_blob/<id>`, falling back to redrawing
+  the image). Files are saved through `saveFile` (artifact `downloads` capability, else a browser download).
+  CSV import strips the BOM, so the zip's spreadsheet can be imported back.
 - Store names: `COMMON_SUPPLIERS` drives the autofill dropdown and `canonicalStore()` corrects names to their
   proper spelling/capitalization (e.g. "autozone #12" → "AutoZone"). Add suppliers to that list when asked.
 - Dates: always use the local date (`todayISO()`), never `toISOString()` directly; that caused a UTC off-by-one bug.
@@ -89,15 +101,14 @@ the receipt photos and information from a work computer. Nothing for this is bui
 - The second person has no Claude account. They can't use the claude.ai artifact without one, and sharing the
   owner's Claude login is against Claude's terms (one account per person), so don't suggest it.
 - Options discussed:
-  - **They send the owner photos** (e.g. a shared iCloud album) and the owner adds them in the artifact.
-    Free. Offered to make it quicker: **batch import** (pick many photos, Claude reads each, review and save).
+  - **They send the owner photos** (e.g. a shared iCloud album) and the owner adds them in the artifact
+    with batch import. Free.
   - **A Claude account for them** (try free first; paid or a Team plan if limits bite), then share the artifact
     as Editor (only editors can upload photo assets) and switch receipts from per-person to one shared list,
     showing who added each receipt and moving the owner's existing receipts over.
   - **Web app + Supabase** with two email logins; scanning via the free reader or Claude through an API key
     kept on a Supabase Edge Function. This is the likely home for a future real app.
-- Offered, awaiting the owner's go-ahead: a **"Download everything"** button (zip of a CSV plus every photo, named
-  by date and store), useful on the work computer and for moving data out of claude.ai later.
+- Built (December 2026): **batch import** and **"Download everything"** (see How it works above).
 
 ## Getting a native iOS app onto the two iPhones (without the App Store)
 
