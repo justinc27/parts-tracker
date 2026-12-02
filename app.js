@@ -140,7 +140,11 @@ function show(view) {
   window.scrollTo(0, 0);
 }
 // Leaving the editor in the middle of a batch import asks first (see leaveBatch).
-document.querySelectorAll(".tab[data-view]").forEach((t) => t.addEventListener("click", async () => { if (await leaveBatch()) show(t.dataset.view); }));
+document.querySelectorAll(".tab[data-view]").forEach((t) => t.addEventListener("click", async () => {
+  if (!(await leaveBatch())) return;
+  if (t.dataset.view === "list" && listStore) openStore(null); // the Receipts tab always opens on the supplier list
+  show(t.dataset.view);
+}));
 $("addBtn").addEventListener("click", async () => { if (await leaveBatch()) openEditor(null); });
 $("settingsBtn").addEventListener("click", async () => { if (await leaveBatch()) { loadKeyUI(); show("settings"); } });
 
@@ -222,33 +226,89 @@ async function addReturn(r, ret) {
 }
 
 // ---------- List ----------
-function renderList() {
-  const q = $("search").value.toLowerCase().trim();
-  const rs = receipts
-    .filter((r) => !q || [r.store, r.parts, r.partNumber, r.vehicle, r.notes].join(" ").toLowerCase().includes(q))
-    .sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
-  $("list").innerHTML = rs.length ? rs.map((r) => {
-    const n = net(r);
-    const partRet = returnsOf(r).some((x) => x.type === "part");
-    const badges = [
-      coreOutstanding(r) ? `<span class="badge core">Core due</span>` : "",
-      partRet ? `<span class="badge ret">${n <= 0 ? "Returned" : "Partial return"}</span>` : "",
-    ].join("");
-    return `
+// The Receipts tab lists suppliers (A–Z); tapping one shows its receipts. Searching shows matching receipts
+// from every supplier. `listStore` is the supplier being looked at (null = the supplier list).
+let listStore = null;
+const newestFirst = (a, b) => b.date.localeCompare(a.date) || b.created - a.created;
+
+function receiptRow(r, withStore = true) {
+  const n = net(r);
+  const partRet = returnsOf(r).some((x) => x.type === "part");
+  const badges = [
+    coreOutstanding(r) ? `<span class="badge core">Core due</span>` : "",
+    partRet ? `<span class="badge ret">${n <= 0 ? "Returned" : "Partial return"}</span>` : "",
+  ].join("");
+  // Inside a supplier the store name is already the heading, so the date leads instead.
+  const title = withStore ? esc(r.store) : esc(fmtDate(r.date));
+  const sub = [withStore ? esc(fmtDate(r.date)) : "", esc(r.parts || ""), esc(r.vehicle || "")].filter(Boolean).join(" · ");
+  return `
     <div class="item" data-id="${r.id}">
       ${imgSrc(r) ? `<img src="${esc(imgSrc(r))}" alt="" loading="lazy">` : `<div class="noimg">🧾</div>`}
       <div class="meta">
-        <div class="store">${esc(r.store)}${badges}</div>
-        <div class="sub">${esc(fmtDate(r.date))}${r.parts ? " · " + esc(r.parts) : ""}${r.vehicle ? " · " + esc(r.vehicle) : ""}</div>
+        <div class="store">${title}${badges}</div>
+        ${sub ? `<div class="sub">${sub}</div>` : ""}
         ${r.partNumber ? `<div class="sub">#${esc(r.partNumber)}</div>` : ""}
       </div>
       <div class="amt">${money(n)}${n !== r.total ? `<s>${money(r.total)}</s>` : ""}</div>
     </div>`;
-  }).join("") : `<p class="muted">No receipts found.</p>`;
-  $("list").querySelectorAll(".item").forEach((el) =>
+}
+
+function supplierGroups() {
+  const groups = new Map();
+  for (const r of receipts) {
+    const g = groups.get(r.store) ?? { store: r.store, count: 0, total: 0, latest: "", cores: 0 };
+    g.count++;
+    g.total = round2(g.total + net(r));
+    if (r.date > g.latest) g.latest = r.date;
+    if (coreOutstanding(r)) g.cores++;
+    groups.set(r.store, g);
+  }
+  return [...groups.values()].sort((a, b) => a.store.localeCompare(b.store, undefined, { sensitivity: "base" }));
+}
+
+function renderList() {
+  const q = $("search").value.toLowerCase().trim();
+  if (listStore && !receipts.some((r) => r.store === listStore)) listStore = null; // its last receipt was deleted
+  const inStore = !q && listStore;
+  $("listHead").hidden = !inStore;
+  $("downloads").hidden = !!inStore;
+  let html;
+  if (q) {
+    const rs = receipts.filter((r) => [r.store, r.parts, r.partNumber, r.vehicle, r.notes].join(" ").toLowerCase().includes(q)).sort(newestFirst);
+    html = rs.length ? rs.map((r) => receiptRow(r)).join("") : `<p class="muted">No receipts found.</p>`;
+  } else if (inStore) {
+    const rs = receipts.filter((r) => r.store === listStore).sort(newestFirst);
+    const total = round2(rs.reduce((a, r) => a + net(r), 0));
+    $("listStoreName").textContent = listStore;
+    $("listStoreSum").textContent = `${rs.length} receipt${rs.length === 1 ? "" : "s"} · ${money(total)} spent`;
+    html = rs.map((r) => receiptRow(r, false)).join("");
+  } else {
+    const gs = supplierGroups();
+    html = gs.length ? gs.map((g) => `
+    <div class="item supplier" data-store="${esc(g.store)}">
+      <div class="avatar" aria-hidden="true">${esc(g.store.trim().charAt(0).toUpperCase() || "?")}</div>
+      <div class="meta">
+        <div class="store">${esc(g.store)}${g.cores ? `<span class="badge core">Core due${g.cores > 1 ? ` ×${g.cores}` : ""}</span>` : ""}</div>
+        <div class="sub">${g.count} receipt${g.count === 1 ? "" : "s"}</div>
+        <div class="sub">Latest ${esc(fmtDate(g.latest))}</div>
+      </div>
+      <div class="amt">${money(g.total)}</div>
+      <div class="chev" aria-hidden="true">›</div>
+    </div>`).join("") : `<p class="muted">No receipts yet. Tap ＋ to add one.</p>`;
+  }
+  $("list").innerHTML = html;
+  $("list").querySelectorAll(".item[data-id]").forEach((el) =>
     el.addEventListener("click", () => openEditor(receipts.find((r) => r.id === el.dataset.id))));
+  $("list").querySelectorAll(".item[data-store]").forEach((el) =>
+    el.addEventListener("click", () => openStore(el.dataset.store)));
+}
+function openStore(store) {
+  listStore = store;
+  renderList();
+  window.scrollTo(0, 0);
 }
 $("search").addEventListener("input", renderList);
+$("listBack").addEventListener("click", () => openStore(null));
 
 function fillDatalists() {
   const uniq = (k) => [...new Set(receipts.map((r) => r[k]).filter(Boolean))].sort();

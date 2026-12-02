@@ -55,6 +55,11 @@ The same code runs in two places:
   Photos come from `photoBytes` (data URL, or fetching the artifact's `/_blob/<id>`, falling back to redrawing
   the image). Files are saved through `saveFile` (artifact `downloads` capability, else a browser download).
   CSV import strips the BOM, so the zip's spreadsheet can be imported back.
+- Receipts tab: opens on a list of suppliers A–Z (`supplierGroups`: count, net total, latest date, "Core due"
+  tag); tapping one (`openStore`, `listStore`) shows its receipts newest first with "‹ All suppliers" to go back.
+  Tapping the Receipts tab always returns to the supplier list; closing a receipt returns to its supplier.
+  Typing in search shows matching receipts from every supplier. Download buttons show only on the supplier list.
+  Suppliers group by exact store name, so `canonicalStore()` matters: misspellings make separate suppliers.
 - Store names: `COMMON_SUPPLIERS` drives the autofill dropdown and `canonicalStore()` corrects names to their
   proper spelling/capitalization (e.g. "autozone #12" → "AutoZone"). Add suppliers to that list when asked.
 - Name: the app is called **Receipt Tracker** (renamed from Parts Tracker in December 2026). The name lives in

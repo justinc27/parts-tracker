@@ -59,11 +59,18 @@
     <!-- RECEIPTS LIST -->
     <section id="view-list" class="view">
       <div class="card">
-        <input id="search" type="search" placeholder="Search store, part, part #, notes…" />
+        <input id="search" type="search" placeholder="Search all receipts…" />
+        <div id="listHead" class="list-head" hidden>
+          <button type="button" id="listBack" class="link-btn">‹ All suppliers</button>
+          <h2 id="listStoreName"></h2>
+          <div id="listStoreSum" class="muted"></div>
+        </div>
         <div id="list"></div>
-        <button id="zipBtn" class="primary full">⬇️ Download everything</button>
-        <p class="muted small-note">One zip file with a spreadsheet of every receipt and all the receipt photos.</p>
-        <button id="exportBtn" class="secondary full">Export CSV only</button>
+        <div id="downloads">
+          <button id="zipBtn" class="primary full">⬇️ Download everything</button>
+          <p class="muted small-note">One zip file with a spreadsheet of every receipt and all the receipt photos.</p>
+          <button id="exportBtn" class="secondary full">Export CSV only</button>
+        </div>
       </div>
     </section>
 
